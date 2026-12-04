@@ -1,11 +1,11 @@
-# E6: อัปเดต firmware gateway ผ่าน WiFi (OTA)
+# E6: อัปเดต firmware ผ่าน WiFi (OTA) — gateway และ node
 
 gateway ใช้ `ArduinoOTA` (มากับ esp32 core ไม่ต้องลง library เพิ่ม) ทำงานใน FreeRTOS task `ota`
 แยกจาก task อื่น ระหว่างกำลังรับ firmware ใหม่ gateway จะพักส่ง Firebase/LINE และหยุดเซอร์โว
 ส่วน ESP-NOW ยังรับต่อได้ และ node เก็บข้อมูลในคิวของตัวเองแล้วส่งซ้ำหลัง gateway รีบูต (E4)
 มีรหัสผ่านกันคนอื่นอัปโค้ดเข้าบอร์ด รหัสเก็บใน `gateway/secrets.h` (ไม่ถูก commit)
 
-node ไม่มี OTA (node ไม่ได้ต่อ WiFi ใช้ ESP-NOW อย่างเดียว)
+node ก็มี OTA แล้ว (เปิดตลอดที่บอร์ดตื่นอยู่) ดูหัวข้อ [OTA ของ node](#ota-ของ-node-แท่นวางแก้ว) ด้านล่าง
 
 ## ครั้งแรก: อัปผ่าน USB 1 ครั้ง
 1. เปิด `gateway/secrets.h` เพิ่มบรรทัด (ตั้งรหัสเอง)
@@ -39,3 +39,37 @@ node ไม่มี OTA (node ไม่ได้ต่อ WiFi ใช้ ESP-NO
 ## หลักฐานสำหรับ final
 อัดคลิปสั้น: แก้ข้อความสักบรรทัด (เช่นเลขเวอร์ชันใน `Gateway ready`) → เลือก network port → Upload
 → Serial (ผ่าน USB อีกเครื่อง หรือดูจาก dashboard ที่ยังได้ข้อมูล) ขึ้น `[OTA] 10% ... 100%` แล้วรีบูตเข้าโค้ดใหม่
+
+## OTA ของ node (แท่นวางแก้ว)
+
+node ต่อ WiFi/hotspot **ตัวเดียวกับ gateway** แล้วเปิด ArduinoOTA ค้างไว้ตลอด (ชื่อ `smartcoaster-node1`)
+ผลพลอยได้: node ได้ช่อง WiFi ตรงกับ gateway เอง ไม่ต้องแก้ `WIFI_CHANNEL` เวลาเปลี่ยน hotspot
+ESP-NOW ยังส่งหา gateway ตรง ๆ เหมือนเดิม (ไม่ได้ผ่าน router)
+
+### ครั้งแรก: อัปผ่าน USB 1 ครั้ง
+1. คัดลอก `node/secrets.example.h` เป็น `node/secrets.h` ใส่ `WIFI_SSID` / `WIFI_PASS` **ตัวเดียวกับ** `gateway/secrets.h` และตั้ง `OTA_PASSWORD`
+2. Partition Scheme ต้องมี OTA (ค่า Default 4MB ใช้ได้) เหมือน gateway
+3. **ถอด jumper แบต (VBAT+) ออกก่อนเสียบ USB** แล้ว Upload ผ่าน USB ตามปกติ
+4. Serial Monitor ต้องเห็น
+   ```
+   [WiFi] OK IP=192.168.x.x ช่อง N (ต้องตรงกับที่ gateway พิมพ์)
+   [OTA] พร้อม: เลือก Port "smartcoaster-node1 at 192.168.x.x" ใน Arduino IDE
+   Node 1 ready on channel N (boot_id=...)  OTA on
+   ```
+
+### ครั้งต่อไป: อัปผ่าน WiFi
+ถอด USB ใส่ jumper แบตกลับ → Tools → Port → `smartcoaster-node1 at 192.168.x.x` → Upload → ใส่ `OTA_PASSWORD`
+ระหว่างรับ firmware ไฟ LED น้ำเงินจะติดค้าง (ปกติ 20-40 วิ) เสร็จแล้วบอร์ดรีบูตเอง
+ค่าที่ค้างในคิว (E4) ตอนนั้นจะหายไปไม่กี่ค่า เพราะคิวอยู่ใน RAM
+
+### ถ้า node ต่อ WiFi ไม่ติด
+รอ 10 วิแล้วทำงานต่อแบบเดิม (ESP-NOW ช่อง `WIFI_CHANNEL`) ไม่มี OTA รอบนั้น กด EN/รีบูตเพื่อลองใหม่
+ไม่มี `node/secrets.h` หรือ `OTA_PASSWORD` ว่าง = ปิด OTA เช่นกัน
+
+### เรื่องไฟของ node (สำคัญ)
+- ตอนต่อ WiFi และระหว่างรับ OTA กระแสพุ่งสูงกว่าส่ง ESP-NOW อย่างเดียว ด้วยแบต 18650 → MT3608 อาจไฟตก (BROWNOUT) ได้
+  ดูจาก `node debug` ตอนบูต ถ้า `รอบก่อนไปถึงขั้น: 1` / BROWNOUT เพิ่มขึ้น = ไฟไม่พอตอนต่อ WiFi
+- **แนะนำอัป OTA ตอนเสียบ USB หรือแบตเต็ม** ถ้าไฟตกกลางอัปโหลด บอร์ดจะบูตโค้ดเดิม (ESP32 สลับ partition เฉพาะตอนรับครบและตรวจผ่าน) ไม่พัง แค่อัปใหม่
+- ตอนเดโมด้วยแบต ถ้ารีเซ็ตวน ให้ปิด OTA: ใส่ `#define NODE_OTA 0` บนสุดของ `node.ino` (หรือ PlatformIO `-DNODE_OTA=0`) แล้วอัปผ่าน USB
+  node จะกลับไปใช้ `WIFI_CHANNEL` คงที่เหมือนเดิม ต้องตั้งให้ตรงกับช่องที่ gateway พิมพ์
+- ตอนนี้ node ยังไม่มีโค้ด deep sleep (ปุ่ม D33 ยังเป็นแค่สายไฟ) ถ้าเพิ่มทีหลัง OTA จะใช้ได้เฉพาะตอนตื่น
