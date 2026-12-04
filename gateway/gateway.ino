@@ -797,6 +797,9 @@ void aiTask(void *) {
 }
 
 // ---------------- เน็ต: Wi-Fi + Firebase + flash queue + LINE ----------------
+// ทุกการเชื่อมต่อ HTTPS (Firebase, Auth, LINE) อยู่ใน task นี้ task เดียว → ไม่มี TLS 2 ตัวเปิดซ้อนกัน
+volatile bool lineQuotaReq = false;   // Serial 'q' → netTask เช็คโควตา LINE
+
 void netTask(void *) {
   cloudBegin();
   storeBegin();
@@ -829,6 +832,14 @@ void netTask(void *) {
       storeFlush(10);                                       // ว่าง → ไล่ส่งของค้าง
     }
 
+    if (lineQuotaReq) {
+      lineQuotaReq = false;
+      cloudReleaseTls();
+      int usage = lineConsumption(LINE_TOKEN);
+      if (usage >= 0) Serial.printf("LINE messages used this month: %d\n", usage);
+      else { Serial.println("Failed to read LINE message usage"); heapLog("LINE quota"); }
+    }
+
     LineMsg lm;
     if (xQueueReceive(lineQueue, &lm, 0) == pdTRUE) {
       bool stale = false;
@@ -848,6 +859,9 @@ void netTask(void *) {
           int k = snprintf(tagged, sizeof(tagged), "[โหมดทดสอบ] %s", lm.text);
           if (k > 0 && (size_t)k < sizeof(tagged)) txt = tagged;
         }
+        // ปิด TLS ของ Firebase ก่อน: heap ไม่พอให้ 2 session พร้อมกัน (เคยได้ -32512 Memory allocation failed)
+        cloudReleaseTls();
+        heapLog("LINE ก่อนส่ง (ปิด Firebase แล้ว)");
         int code = toUser ? linePush(LINE_TOKEN, LINE_USER_ID, txt, &resp)
                           : lineBroadcast(LINE_TOKEN, txt, &resp);
         Serial.printf("[LINE] %s -> %d\n", toUser ? "push" : "broadcast", code);
@@ -888,11 +902,11 @@ void simTask(void *) {
 // ---------------- Serial (loop) ----------------
 void printStatus() {
   Lock l;
-  Serial.printf("[STATUS] rx=%lu dup=%lu upDrop=%lu fbOk=%lu fbFail=%lu flash=%lu(drop %lu) wifi=%s heap=%lu\n",
+  Serial.printf("[STATUS] rx=%lu dup=%lu upDrop=%lu fbOk=%lu fbFail=%lu flash=%lu(drop %lu) wifi=%s heap=%lu largest=%lu\n",
                 (unsigned long)S.rxCount, (unsigned long)S.dupCount, (unsigned long)S.uploadDrop,
                 (unsigned long)fbOk, (unsigned long)fbFail, (unsigned long)storeCount,
                 (unsigned long)storeDropped, WiFi.status() == WL_CONNECTED ? "ok" : "DOWN",
-                (unsigned long)ESP.getFreeHeap());
+                (unsigned long)ESP.getFreeHeap(), (unsigned long)heapLargest());
   for (auto &e : extraNodes)
     if (e.used)
       Serial.printf("  node %u%s: วันนี้ %.0f ml  ดื่มล่าสุด %.0f นาทีก่อน  แก้ว=%s\n", e.id, e.sim ? " (จำลอง)" : "",
@@ -912,9 +926,8 @@ void handleSerialCommands() {
       strlcpy(lm.text, "ถึงเวลาดื่มน้ำแล้ว 💧 (ทดสอบ)", sizeof(lm.text));
       xQueueSend(lineQueue, &lm, 0);
     } else if (c == 'q') {
-      int usage = lineConsumption(LINE_TOKEN);
-      if (usage >= 0) Serial.printf("LINE messages used this month: %d\n", usage);
-      else Serial.println("Failed to read LINE message usage");
+      lineQuotaReq = true;               // ให้ netTask ทำ (TLS ทุกตัวต้องอยู่ task เดียวกัน ไม่งั้นแย่ง RAM กับ Firebase)
+      Serial.println("[LINE] กำลังเช็คโควตา...");
     } else if (c == 'l') {
       Lock l;
       Serial.printf("[LINE] วันนี้ส่งแล้ว %d/%d  รอบนี้ %d ข้อความ  pending=%s  ปลายทาง=%s\n",
