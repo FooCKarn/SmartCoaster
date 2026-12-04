@@ -92,7 +92,7 @@ PlatformIO ดาวน์โหลด framework และไลบรารี�
 
 ทดสอบการส่ง LINE จาก gateway: [docs/line_setup.md](docs/line_setup.md)
 
-อัปเดต firmware gateway ผ่าน WiFi (OTA, E6): [docs/ota-e6.md](docs/ota-e6.md)
+อัปเดต firmware gateway และ node ผ่าน WiFi (OTA, E6): [docs/ota-e6.md](docs/ota-e6.md) — node ต้องมี `node/secrets.h` (คัดลอกจาก `node/secrets.example.h`)
 
 ### 3. Gateway
 1. คัดลอก `gateway/secrets.example.h` เป็น `gateway/secrets.h` แล้วใส่ Wi-Fi (2.4 GHz), URL ของ Firebase RTDB และ LINE credentials
@@ -104,7 +104,7 @@ LINE อัตโนมัติจะส่งเมื่อ AI ยกป้�
 (ส่งซ้ำทุก 30 นาที, เพดาน 6 ข้อความ/วัน) และรองรับ push ถึงบัญชีเจ้าของหรือ broadcast แบบเดิม
 
 ### 4. Node
-แก้ 3 ค่าบนสุดของ `node/node.ino`: `GATEWAY_MAC`, `WIFI_CHANNEL`, `CAL_FACTOR` แล้วอัปโหลด
+แก้ 3 ค่าบนสุดของ `node/node.ino`: `GATEWAY_MAC`, `WIFI_CHANNEL`, `CAL_FACTOR` แล้วอัปโหลด (มี `node/secrets.h` + ต่อ WiFi ติด = node ใช้ช่องของ router เอง `WIFI_CHANNEL` ใช้เป็นค่าสำรอง)
 gateway ควรพิมพ์ `RX node=1 seq=... ` ทุก 5 วินาที และ node พิมพ์ `acked=` เพิ่มขึ้นเรื่อย ๆ
 
 **E4 ACK:** node เก็บทุกค่าลงคิว (60 ค่า = 5 นาที) แล้วลบออกเมื่อ gateway ตอบ ACK เท่านั้น
