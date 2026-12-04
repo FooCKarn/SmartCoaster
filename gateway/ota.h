@@ -12,6 +12,7 @@
 #pragma once
 #include <ArduinoOTA.h>
 #include <ESPmDNS.h>
+#include "ota_debug.h"     // log ช่วยหาสาเหตุ OTA ล้ม (คำสั่ง Serial: o, P<ip>:<port>)
 
 #ifndef OTA_HOSTNAME
 #define OTA_HOSTNAME "smartcoaster-gw"
@@ -31,6 +32,7 @@ static void otaSetup() {
 
   ArduinoOTA.onStart([]() {
     otaActive = true;
+    otaDbgOnStart();
     Serial.printf("[OTA] เริ่มรับ firmware ใหม่ (%s) — พักส่ง Firebase/LINE และหยุดเซอร์โว\n",
                   ArduinoOTA.getCommand() == U_FLASH ? "sketch" : "filesystem");
   });
@@ -49,6 +51,7 @@ static void otaSetup() {
                       e == OTA_RECEIVE_ERROR ? "รับข้อมูลขาด (WiFi ไม่นิ่ง)" :
                       e == OTA_END_ERROR     ? "ตรวจ firmware ไม่ผ่าน" : "ไม่ทราบสาเหตุ";
     Serial.printf("[OTA] ล้มเหลว: %s (code %d) — ทำงานต่อด้วยโค้ดเดิม\n", why, (int)e);
+    otaDbgOnError((int)e);
     otaActive = false;   // กลับมาทำงานตามปกติ
   });
   ArduinoOTA.begin();
@@ -61,9 +64,16 @@ void otaTask(void *) {
     Serial.println("[OTA] ปิดอยู่: ใส่ #define OTA_PASSWORD \"...\" ใน secrets.h แล้วอัปโหลดผ่าน USB อีกครั้ง");
     vTaskDelete(nullptr);
   }
-  while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(1000));   // รอ WiFi
+  uint32_t waited = 0;
+  while (WiFi.status() != WL_CONNECTED) {   // รอ WiFi
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (++waited % 15 == 0)
+      Serial.printf("[OTA-DBG] ยังรอ WiFi อยู่ %lu วิ (%s) → OTA ยังไม่เปิด\n", (unsigned long)waited, otaDbgWifiText(WiFi.status()));
+  }
   otaSetup();
   for (;;) {
+    otaDbgNoteHandle();
+    otaDbgTick(OTA_HOSTNAME);
     ArduinoOTA.handle();
     vTaskDelay(pdMS_TO_TICKS(otaActive ? 1 : 20));
   }

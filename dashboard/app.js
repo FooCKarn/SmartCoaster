@@ -9,6 +9,8 @@ let lastSensorPayload = null;
 let isMockMode = false;
 let currentNodeId = "coaster-01";
 let isDemoSpeed = false;
+let currentIsSim = false;
+let isTestMode = false;     // เปิดด้วย ?test: ข้อมูลปลอม 3 node ไม่ต่อ Firebase   // node ที่เลือกอยู่เป็น node จำลอง (latest.sim)
 // เวลาเครื่องคอมไม่ตรงกับเวลาจริง (ช้า/เร็วไปหลายสิบวิ) จะทำให้ขึ้น Offline ผิด ๆ
 // Firebase บอกได้ว่านาฬิกาเครื่องนี้ต่างจากเซิร์ฟเวอร์เท่าไร → ใช้ serverNow() แทน Date.now()
 let serverTimeOffsetMs = 0;
@@ -103,7 +105,7 @@ function updateDeviceOnlineStatus() {
     if (stateText) stateText.textContent = "Online";
     if (connDot) connDot.className = "pulse-dot online";
     if (statusEl) {
-      statusEl.textContent = `LIVE FIREBASE${isDemoSpeed ? " (VIDEO MODE)" : ""} | NODE ${currentNodeId}`;
+      statusEl.textContent = `${isTestMode ? "TEST DATA (fake, no Firebase)" : "LIVE FIREBASE" + (isDemoSpeed ? " (VIDEO MODE)" : "")} | NODE ${currentNodeId}${currentIsSim ? " (SIM)" : ""}`;
     }
     if (lastUpdateEl) {
       lastUpdateEl.textContent = "UPDATED: " + new Date(lastTelemetryTs).toLocaleTimeString("en-GB");
@@ -114,7 +116,7 @@ function updateDeviceOnlineStatus() {
     if (stateText) stateText.textContent = "Offline";
     if (connDot) connDot.className = "pulse-dot offline";
     if (statusEl) {
-      statusEl.textContent = `DEVICE OFFLINE (${ago} ago) | NODE ${currentNodeId}`;
+      statusEl.textContent = `DEVICE OFFLINE (${ago} ago) | NODE ${currentNodeId}${currentIsSim ? " (SIM)" : ""}`;
     }
     if (lastUpdateEl) {
       lastUpdateEl.textContent = `LAST SEEN: ${new Date(lastTelemetryTs).toLocaleTimeString("en-GB")} (${ago} ago)`;
@@ -819,6 +821,8 @@ function sipRow(d, type = "drink") {
 
 function runMock(reason) {
   isMockMode = true;
+  const nodeTrigger = $("nodeTrigger");
+  if (nodeTrigger) nodeTrigger.disabled = true;      // โหมดจำลองมี coaster-01 อันเดียว
   $("status").textContent = `MOCK DATA MODE (${reason})`;
   updateAll(buildMockView(), MOCK_DATA.history);
 }
@@ -846,6 +850,141 @@ function toView(latest, drinks, refills = []) {
   };
 }
 
+// /latest แยกตาม node: { "1": {...}, "2": {...} } (gateway รุ่นเก่าเขียนเป็นก้อนเดียว ไม่มี key ตัวเลข → ถือเป็น node นั้น node เดียว)
+function splitLatest(val) {
+  const out = {};
+  if (!val || typeof val !== "object") return out;
+  for (const [k, v] of Object.entries(val)) {
+    if (/^\d+$/.test(k) && v && typeof v === "object") out[k] = v;
+  }
+  if (!Object.keys(out).length && val.node_id !== undefined) out[String(val.node_id)] = val;
+  return out;
+}
+
+// ตัวเลือก node + ข้อมูลของทุก node (ใช้ทั้ง Firebase จริงและโหมดทดสอบ ?test)
+function createNodeView() {
+  let latest = null;          // ค่าล่าสุดของ node ที่เลือก
+  let latestAll = {};         // ค่าล่าสุดของทุก node: { "1": {...}, "2": {...} }
+  let selected = new URLSearchParams(location.search).get("node");   // ?node=2 เปิดหน้านี้ที่ node นั้นเลย
+  if (!selected) { try { selected = localStorage.getItem("sc.node"); } catch (e) { selected = null; } }
+  let drinks = [];
+  let refills = [];
+  let history = [];
+  // /drinks /refills /readings รวมทุก node ไว้ในที่เดียว กรองเอาเฉพาะ node ที่เลือก (ข้อมูลเก่าไม่มี node_id = node 1)
+  const ofNode = (r) => String(r.node_id ?? 1) === selected;
+  const render = () => {
+    if (latest) updateAll(toView(latest, drinks.filter(ofNode), refills.filter(ofNode)), history.filter(ofNode));
+  };
+
+  const nodeIds = () => Object.keys(latestAll).sort((a, b) => Number(a) - Number(b));
+  // dropdown เลือก node: ปุ่ม pill + รายการ (จุดเขียว/แดง = online/offline, ป้าย sim = node จำลอง)
+  const trigger = $("nodeTrigger");
+  const menu = $("nodeMenu");
+  const CHECK_SVG = '<svg class="node-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const isOff = (v) => !v.ts || serverNow() - v.ts > OFFLINE_TIMEOUT_MS;
+  const menuOpen = () => menu && !menu.hidden;
+  const closeMenu = (focusTrigger) => {
+    if (!menuOpen()) return;
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (focusTrigger) trigger.focus();
+  };
+  const refreshNodeSelect = () => {
+    if (!trigger) return;
+    const ids = nodeIds();
+    $("nodeTriggerText").textContent = `Node ${selected}`;
+    trigger.disabled = ids.length < 2;          // node เดียว ไม่มีอะไรให้เลือก
+    if (menuOpen()) return;                       // เปิดอยู่ ไม่สร้างใหม่ (focus จะหลุด)
+    menu.innerHTML = "";
+    for (const id of ids) {
+      const v = latestAll[id];
+      const li = document.createElement("li");
+      li.className = "node-option";
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", String(id === selected));
+      li.tabIndex = -1;
+      li.dataset.id = id;
+      const dot = document.createElement("span");
+      dot.className = `node-dot ${isOff(v) ? "is-offline" : "is-online"}`;
+      dot.title = isOff(v) ? "Offline" : "Online";
+      const label = document.createElement("span");
+      label.textContent = `Node ${id}`;
+      const meta = document.createElement("span");
+      meta.className = "node-meta";
+      if (v.sim) {
+        const tag = document.createElement("span");
+        tag.className = "node-tag";
+        tag.textContent = "sim";
+        meta.appendChild(tag);
+      }
+      if (id === selected) meta.insertAdjacentHTML("beforeend", CHECK_SVG);
+      li.append(dot, label, meta);
+      li.addEventListener("click", () => chooseNode(id));
+      menu.appendChild(li);
+    }
+  };
+  const applyLatest = () => {
+    latest = latestAll[selected];
+    isMockMode = false;
+    lastTelemetryTs = latest.ts || serverNow();
+    currentNodeId = latest.node_id ?? selected;
+    isDemoSpeed = Boolean(latest.demo);
+    currentIsSim = Boolean(latest.sim);
+    updateDeviceOnlineStatus();
+    render();
+  };
+  function chooseNode(id) {
+    closeMenu(true);
+    if (id === selected) return;
+    selected = id;
+    try { localStorage.setItem("sc.node", selected); } catch (e) { /* ไม่มี storage ก็ไม่เป็นไร */ }
+    refreshNodeSelect();
+    applyLatest();
+  }
+  if (trigger && menu) {
+    trigger.addEventListener("click", () => {
+      if (menuOpen()) { closeMenu(false); return; }
+      refreshNodeSelect();                        // สร้างรายการใหม่ให้สถานะ online/offline เป็นปัจจุบัน
+      menu.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      (menu.querySelector('[aria-selected="true"]') || menu.firstElementChild)?.focus();
+    });
+    menu.addEventListener("keydown", (e) => {
+      const items = [...menu.children];
+      const i = items.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+      else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (i >= 0) chooseNode(items[i].dataset.id); }
+      else if (e.key === "Escape") { closeMenu(true); }
+      else if (e.key === "Tab") { closeMenu(false); }
+    });
+    document.addEventListener("click", (e) => {
+      if (!$("nodePicker").contains(e.target)) closeMenu(false);
+    });
+  }
+
+  return {
+    // รับ /latest ทั้งก้อน (ทุก node)
+    setLatest(val) {
+      latestAll = splitLatest(val);
+      const ids = nodeIds();
+      if (!ids.length) {
+        latest = null;
+        lastTelemetryTs = null;
+        $("status").textContent = "CONNECTED, WAITING FOR /latest DATA";
+        updateDeviceOnlineStatus();
+        return;
+      }
+      if (!selected || !latestAll[selected]) selected = ids[0];
+      refreshNodeSelect();
+      applyLatest();
+    },
+    setDrinks(rows) { drinks = rows; render(); },
+    setRefills(rows) { refills = rows; render(); },
+    setHistory(rows) { history = rows; render(); },
+  };
+}
+
 async function startLive() {
   $("status").textContent = "CONNECTING TO FIREBASE...";
   let firebaseConfig;
@@ -867,12 +1006,8 @@ async function startLive() {
   const db = getDatabase(app);
   const auth = getAuth(app);
 
-  let latest = null;
-  let drinks = [];
-  let refills = [];
-  let history = [];
+  const nodes = createNodeView();
   let unsubs = [];
-  const render = () => { if (latest) updateAll(toView(latest, drinks, refills), history); };
 
   const onErr = (err) => {
     lastTelemetryTs = null;
@@ -907,37 +1042,23 @@ async function startLive() {
     $("who").hidden = !user;
     $("whoEmail").textContent = user ? user.email : "";
 
-    // 1) ค่าล่าสุดจาก /latest
-    unsubs.push(onValue(ref(db, "latest"), (snap) => {
-      latest = snap.val();
-      if (!latest) {
-        lastTelemetryTs = null;
-        $("status").textContent = "CONNECTED, WAITING FOR /latest DATA";
-        updateDeviceOnlineStatus();
-        return;
-      }
-      isMockMode = false;
-      lastTelemetryTs = latest.ts || serverNow();
-      currentNodeId = latest.node_id || "coaster-01";
-      isDemoSpeed = Boolean(latest.demo);
-      updateDeviceOnlineStatus();
-      render();
-    }, onErr));
+    // 1) ค่าล่าสุดของทุก node จาก /latest/<node_id> แล้วแสดงเฉพาะ node ที่เลือก
+    unsubs.push(onValue(ref(db, "latest"), (snap) => nodes.setLatest(snap.val()), onErr));
 
     // 2) การดื่มย้อนหลัง 7 วัน + วันนี้ จาก /drinks (หน้า Hydration)
     if (currentPage === "dashboard") {
       const since = startOfDay(Date.now()) - 7 * DAY_MS;
       unsubs.push(onValue(query(ref(db, "drinks"), orderByChild("ts"), startAt(since)), (snap) => {
-        drinks = [];
-        snap.forEach((c) => { drinks.push(c.val()); });
-        render();
+        const rows = [];
+        snap.forEach((c) => { rows.push(c.val()); });
+        nodes.setDrinks(rows);
       }, onErr));
 
       // การเติมน้ำ จาก /refills (แสดงรวมใน Recent Drinks)
       unsubs.push(onValue(query(ref(db, "refills"), orderByChild("ts"), startAt(since)), (snap) => {
-        refills = [];
-        snap.forEach((c) => { refills.push(c.val()); });
-        render();
+        const rows = [];
+        snap.forEach((c) => { rows.push(c.val()); });
+        nodes.setRefills(rows);
       }, onErr));
     }
 
@@ -945,15 +1066,98 @@ async function startLive() {
     if (currentPage === "sensors") {
       const todayStart = startOfDay(Date.now());
       unsubs.push(onValue(query(ref(db, "readings"), orderByChild("ts"), startAt(todayStart)), (snap) => {
-        history = [];
+        const rows = [];
         snap.forEach((c) => {
           const r = c.val();
-          history.push({ ts: r.ts, time: clock(r.ts, true), weight_g: r.weight_g, temp: r.room_t, rh: r.room_rh });
+          rows.push({ ts: r.ts, time: clock(r.ts, true), weight_g: r.weight_g, temp: r.room_t, rh: r.room_rh, node_id: r.node_id });
         });
-        render();
+        nodes.setHistory(rows);
       }, onErr));
     }
   });
 }
 
-startLive().catch((err) => runMock("Firebase SDK failed to load: " + err.message));
+// ============================================================================
+// โหมดทดสอบ: เปิด index.html?test (หรือ sensors.html?test) ไม่ต้องมี Firebase หรือ gateway
+// สร้างข้อมูลปลอม 3 node วิ่งผ่านโค้ดเลือก node ตัวเดียวกับของจริง: node 1 จริง, node 2 จำลอง, node 3 จำลองที่ offline
+// ============================================================================
+function runTestMode() {
+  isTestMode = true;
+  const nodes = createNodeView();
+  const STEP_MS = 2 * 60 * 1000;                  // ค่าหนึ่งจุดทุก 2 นาที
+  const now = Date.now();
+  const today0 = startOfDay(now);
+  const specs = [
+    { id: 1, sim: false, every: 10, sip: 55, ageMs: 0, ai_p: 0.58 },            // ดื่มทุก ~20 นาที
+    { id: 2, sim: true,  every: 15, sip: 40, ageMs: 0 },                         // ดื่มทุก ~30 นาที
+    { id: 3, sim: true,  every: 22, sip: 50, ageMs: 6 * 60 * 1000 },             // ข้อมูลสุดท้ายเมื่อ 6 นาทีก่อน = offline
+  ];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;   // -1..1
+
+  const state = {};
+  const allDrinks = [], allRefills = [], allHistory = [];
+  for (const sp of specs) {
+    const end = now - sp.ageMs;
+    const n = Math.floor((5 * 60 * 60 * 1000) / STEP_MS);        // ย้อนหลัง 5 ชม.
+    let level = 330, mlToday = 0, lastDrink = null, lastW = 0;
+    for (let k = 0; k <= n; k++) {
+      const ts = end - (n - k) * STEP_MS;
+      if (k > 0 && k % sp.every === 0) {                          // วางแก้วกลับ น้ำลด (หรือเติมน้ำถ้าเหลือน้อย)
+        const wFrom = level;
+        level -= sp.sip + rnd() * 8;
+        if (level < 100) {
+          allRefills.push({ ts, node_id: sp.id, ml: 330 - level, w_from: level, w_to: 330, sim: sp.sim });
+          level = 330;
+        } else {
+          if (ts >= today0) mlToday += wFrom - level;
+          allDrinks.push({ ts, node_id: sp.id, ml: wFrom - level, w_from: wFrom, w_to: level, ml_today: mlToday, sim: sp.sim });
+          lastDrink = ts;
+        }
+      }
+      const lifted = k % sp.every === sp.every - 1;               // ยกแก้วขึ้นดื่ม 1 ค่า
+      lastW = lifted ? 0 : level + rnd() * 1.2;
+      allHistory.push({ ts, time: clock(ts, true), weight_g: lastW, temp: 29 + rnd(), rh: 60 + rnd() * 3, node_id: sp.id });
+    }
+    // 7 วันก่อนหน้า: วันละ ~6 ครั้ง (ให้กราฟรายสัปดาห์ของแต่ละ node ไม่เหมือนกัน)
+    for (let d = 1; d <= 7; d++) {
+      for (let j = 0; j < 6; j++) {
+        const ts = today0 - d * DAY_MS + (8 + j * 2) * 60 * 60 * 1000;
+        allDrinks.push({ ts, node_id: sp.id, ml: 120 + 60 * (rnd() + 1) + sp.id * 15, w_from: 330, w_to: 200, ml_today: 0, sim: sp.sim });
+      }
+    }
+    state[sp.id] = { sp, level, mlToday, lastDrink, lastW, seq: 100 + sp.id * 50 };
+  }
+  allDrinks.sort((a, b) => a.ts - b.ts);
+  allRefills.sort((a, b) => a.ts - b.ts);
+
+  const latestOf = () => {
+    const out = {};
+    for (const sp of specs) {
+      const st = state[sp.id];
+      const ts = Date.now() - sp.ageMs;
+      const v = {
+        node_id: sp.id, seq: ++st.seq, ts,
+        weight_g: Math.round(st.lastW * 10) / 10, dist_cm: 30 + Math.round(rnd() * 3), batt_mv: 4100 - sp.id * 90, rssi: -48 - sp.id * 6,
+        room_t: 29, room_rh: 61, sound_p2p: 80 + sp.id * 30, motion_count: 12 * sp.id,
+        cup: true, ml_today: Math.round(st.mlToday),
+        mins_since_drink: st.lastDrink ? Math.round((ts - st.lastDrink) / 60000) : 0,
+        sign_up: false, present: true, estop: false, line_sent: false, pkts_retried: 3 * sp.id,
+      };
+      if (sp.sim) v.sim = true;
+      if (sp.ai_p !== undefined) v.ai_p = sp.ai_p;
+      out[sp.id] = v;
+    }
+    return out;
+  };
+
+  nodes.setDrinks(allDrinks);
+  nodes.setRefills(allRefills);
+  nodes.setHistory(allHistory);
+  nodes.setLatest(latestOf());
+  // ค่าล่าสุดของ node 1, 2 ขยับทุก 5 วิ (ts ใหม่) node 3 ค้างไว้ให้เห็นเป็น offline
+  setInterval(() => nodes.setLatest(latestOf()), 5000);
+}
+
+if (new URLSearchParams(location.search).has("test")) runTestMode();
+else startLive().catch((err) => runMock("Firebase SDK failed to load: " + err.message));

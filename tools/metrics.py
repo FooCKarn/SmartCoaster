@@ -73,7 +73,7 @@ def num(v):
         return None
 
 
-def load_readings(path, since=None, until=None, node=None, no_demo=False):
+def load_readings(path, since=None, until=None, node=None, no_demo=False, include_sim=False):
     with open(path, encoding="utf-8") as f:
         db = json.load(f)
     raw = db.get("readings") or {}
@@ -88,6 +88,8 @@ def load_readings(path, since=None, until=None, node=None, no_demo=False):
         if ts is None or seq is None:
             continue
         if no_demo and r.get("demo"):
+            continue
+        if r.get("sim") and not include_sim:           # node จำลองใน gateway (multi-node) ไม่ใช่ข้อมูลจริง
             continue
         nid = int(num(r.get("node_id")) or 0)
         if node is not None and nid != node:
@@ -523,6 +525,7 @@ def main():
                     help="ไม่มีข้อมูลนานกว่านี้ (นาที) = ปิดเครื่อง/คนละรอบทดสอบ ไม่นับเป็น downtime (ค่าเริ่ม 30, 0 = นับทั้งหมดเป็นรอบเดียว)")
     ap.add_argument("--node", type=int, help="นับเฉพาะ node_id นี้")
     ap.add_argument("--no-demo", action="store_true", help="ไม่นับข้อมูลโหมดอัดคลิป (demo:true)")
+    ap.add_argument("--include-sim", action="store_true", help="นับข้อมูล node จำลอง (sim:true) ด้วย (ค่าเริ่มไม่นับ)")
     ap.add_argument("--html", metavar="OUT_HTML", help="เขียนรายงานเป็นไฟล์ HTML ด้วย")
     a = ap.parse_args()
     if not (a.firebase or a.loadcell or a.drinks):
@@ -532,7 +535,7 @@ def main():
     if a.firebase:
         since = parse_day(a.since) if a.since else None
         until = parse_day(a.until, end=True) if a.until else None
-        readings, _ = load_readings(a.firebase, since, until, a.node, a.no_demo)
+        readings, _ = load_readings(a.firebase, since, until, a.node, a.no_demo, a.include_sim)
         if not readings:
             sys.exit("ไม่พบ readings ที่มี ts และ seq ในไฟล์ export (หรือช่วงวันที่ / node ที่เลือกไม่มีข้อมูล)")
 

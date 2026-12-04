@@ -53,6 +53,9 @@
   - node: พิมพ์ `[RTT]` เวลาส่ง ESP-NOW → ได้ ACK (ไม่เปลี่ยนรูปแบบข้อความ ESP-NOW)
   - แบบฟอร์มให้ทีมกรอก `tools/templates/loadcell_accuracy.csv` (5 น้ำหนัก × 3 รอบ) และ `drink_detection.csv` (ดื่มจริง 20 ครั้ง) สคริปต์คิด error / detection rate / precision
   - ขั้นตอนทั้งหมดใน [docs/metrics-t08.md](docs/metrics-t08.md) เทสสคริปต์กับข้อมูลจำลองผ่าน, เทส JSON ของ ArduinoJson และ `latRecord` ด้วย g++ ผ่าน ยังไม่ได้คอมไพล์/ลองบนบอร์ดจริง
+  - merge กับงานหลาย node แล้ว: node 2, 3 ก็มี `boot_id` / `gw_up_s` / `srv_ts`, node จำลองไม่นับใน `[LAT]` และ `metrics.py` ไม่นับ `sim:true` (ใส่ `--include-sim` ถ้าต้องการ)
+
+- [x] 4 ธ.ค.: Scalability หลาย node (node จริง 1 + จำลอง 2, 3): `gateway/sim_nodes.h` (ตัวสร้างแพ็กเก็ตปลอม ดื่ม/เติมน้ำเป็นรอบ 4 และ 8 นาที) `simTask` ใส่คิว `rxQueue` เหมือนมาจาก ESP-NOW เปิดด้วย `SIM_NODES` หรือพิมพ์ `f` ใน Serial; gateway แยกสถานะต่อ node (`ExtraNode`: DrinkDetector, ml วันนี้, เวลาดื่มล่าสุด) node 1 ยังคุมป้าย/AI/LINE/เซอร์โวเหมือนเดิม, Firebase เปลี่ยน `/latest` เป็น `/latest/<node_id>` (`UpItem.node`) และทุกเอกสารมี `node_id` ข้อมูลจำลองติด `sim:true` (`train.py` ข้าม), dashboard เพิ่ม dropdown เลือก node ทั้ง 2 หน้า (`?node=2`) กรอง drinks/refills/readings ตาม node เทสบนคอม: sim + DrinkDetector 1 ชม. นับถูก, JS แยก/กรอง node 6 กรณีผ่าน ยังไม่ได้คอมไพล์/ลองบนบอร์ดจริงและ Firebase จริง (ต้องอัป gateway ใหม่ แล้วลบ field เก่าใน `/latest` ครั้งเดียว) ดู [docs/multi-node.md](docs/multi-node.md)
 
 ## ติดอยู่
 - [ ] **node ไม่ส่งข้อมูลตอนใช้แบต** เสียบ USB แล้วส่งได้ แต่ใช้แบตแล้วไม่ส่ง น่าจะเป็นเพราะไฟตกตอนส่ง

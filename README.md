@@ -97,6 +97,8 @@ PlatformIO ดาวน์โหลด framework และไลบรารี�
 
 อัปเดต firmware gateway และ node ผ่าน WiFi (OTA, E6): [docs/ota-e6.md](docs/ota-e6.md) — node ต้องมี `node/secrets.h` (คัดลอกจาก `node/secrets.example.h`)
 
+หลาย node (node จริง 1 + จำลอง 2, dashboard เลือกดูทีละ node): [docs/multi-node.md](docs/multi-node.md)
+
 ### 3. Gateway
 1. คัดลอก `gateway/secrets.example.h` เป็น `gateway/secrets.h` แล้วใส่ Wi-Fi (2.4 GHz), URL ของ Firebase RTDB และ LINE credentials
 2. อัปโหลด `gateway/gateway.ino` จด `WiFi channel = X` ที่พิมพ์ออกมา
@@ -136,7 +138,7 @@ gateway ควรพิมพ์ `RX node=1 seq=... ` ทุก 5 วินา�
                              room_t, room_rh, sound_p2p, motion_count, cup, ml_today, mins_since_drink,
                              ai_p, ai_x[7], sign_up, estop, line_sent, pkts_retried,
                              ts (demo: true เมื่อเปิดโหมดเร่งเวลา)
-/latest                      ค่าล่าสุด (dashboard ใช้แสดงการ์ด)
+/latest/<node_id>            ค่าล่าสุดแยกตาม node (dashboard ใช้แสดงการ์ด) ข้อมูลจำลองติด sim: true
 /drinks/<key>                การดื่มแต่ละครั้ง: ml, ml_today, ts  (ข้อมูลเทรน AI)
 /refills/<key>               การเติมน้ำ
 ```
