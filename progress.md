@@ -56,6 +56,11 @@
   - merge กับงานหลาย node แล้ว: node 2, 3 ก็มี `boot_id` / `gw_up_s` / `srv_ts`, node จำลองไม่นับใน `[LAT]` และ `metrics.py` ไม่นับ `sim:true` (ใส่ `--include-sim` ถ้าต้องการ)
 
 - [x] 4 ธ.ค.: Scalability หลาย node (node จริง 1 + จำลอง 2, 3): `gateway/sim_nodes.h` (ตัวสร้างแพ็กเก็ตปลอม ดื่ม/เติมน้ำเป็นรอบ 4 และ 8 นาที) `simTask` ใส่คิว `rxQueue` เหมือนมาจาก ESP-NOW เปิดด้วย `SIM_NODES` หรือพิมพ์ `f` ใน Serial; gateway แยกสถานะต่อ node (`ExtraNode`: DrinkDetector, ml วันนี้, เวลาดื่มล่าสุด) node 1 ยังคุมป้าย/AI/LINE/เซอร์โวเหมือนเดิม, Firebase เปลี่ยน `/latest` เป็น `/latest/<node_id>` (`UpItem.node`) และทุกเอกสารมี `node_id` ข้อมูลจำลองติด `sim:true` (`train.py` ข้าม), dashboard เพิ่ม dropdown เลือก node ทั้ง 2 หน้า (`?node=2`) กรอง drinks/refills/readings ตาม node เทสบนคอม: sim + DrinkDetector 1 ชม. นับถูก, JS แยก/กรอง node 6 กรณีผ่าน ยังไม่ได้คอมไพล์/ลองบนบอร์ดจริงและ Firebase จริง (ต้องอัป gateway ใหม่ แล้วลบ field เก่าใน `/latest` ครั้งเดียว) ดู [docs/multi-node.md](docs/multi-node.md)
+- [x] 4 ธ.ค.: T09 (issue #31) test plan
+  - ตาราง 30 กรณี: Normal 9 (ดื่ม, จิบ, เติมน้ำ, ไม่ดื่มนาน → ธงยก + LINE, เตือนซ้ำ, ดื่ม/ยกแก้วตอนธงยก → ธงลง), Edge 9 (ยกแก้วค้าง, วางของอื่น, ของหนักเกิน, ไม่มีคน, ห้องมืด, กลางคืน, รีบูต node/gateway ตอนมีแก้ว, แท่นว่าง), Failure 12 (WiFi หลุด, gateway ดับ, node ดับ, ถอดเซนเซอร์ทีละตัว 6 ตัว, ไฟดับทั้งระบบ, e-stop, LINE ส่งไม่ได้) ผลที่คาดเขียนจากโค้ดจริง (ข้อความ Serial ที่ต้องเห็น)
+  - ต้นฉบับให้ทีมกรอก: `tests/plan/t09_test_plan.csv` (คอลัมน์ actual / result / evidence / tester_date)
+  - หน้าอ่าน: `docs/test-plan-t09.html` สร้างจาก CSV ด้วย `python tools/test_plan_report.py` (สรุปผ่าน/ไม่ผ่านแยกหมวด พิมพ์เป็น PDF ได้)
+  - ข้อจำกัดที่เจอตอนเขียนแผน: วางของอื่นแทนแก้ว ระบบแยกไม่ได้ (E02), การ์ด HC-SR04 บน dashboard ยังขึ้น Online ตอนถอดสาย เพราะ -1 เป็นตัวเลข (F05), gateway ถือว่าธงลงตอนบูต (F10)
 
 ## ติดอยู่
 - [ ] **node ไม่ส่งข้อมูลตอนใช้แบต** เสียบ USB แล้วส่งได้ แต่ใช้แบตแล้วไม่ส่ง น่าจะเป็นเพราะไฟตกตอนส่ง
@@ -75,4 +80,5 @@
 - [ ] E3 บัดกรี INA219 (ตอนนี้ขาใช้กาวร้อนติดไว้ ไฟไม่เข้า) เพื่อวัดพลังงาน
 - [ ] แก้ node ให้ทำงานด้วยแบตได้ แล้วทำ deep sleep
 - [ ] T08 อัป gateway เวอร์ชันใหม่ (มี `srv_ts`) แล้วรัน 24 ชม. → export → `python tools/metrics.py --firebase export.json --html metrics.html`
+- [ ] T09 ทีมทดสอบ 30 กรณีตาม `tests/plan/t09_test_plan.csv` กรอกผล แล้วรัน `python tools/test_plan_report.py`
 - [ ] T08 ทีมวัด load cell เทียบตาชั่งครัว 5 น้ำหนัก × 3 รอบ และดื่มจริง 20 ครั้ง กรอก CSV ใน `tools/templates/`
