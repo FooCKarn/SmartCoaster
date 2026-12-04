@@ -7,10 +7,13 @@
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
 #include "msg.h"
+#if __has_include("secrets.h")
+#include "secrets.h"          // WIFI_SSID / WIFI_PASS / OTA_PASSWORD (คัดลอกจาก secrets.example.h)
+#endif
 
 // ===== แก้ 3 ค่านี้ =====
 uint8_t GATEWAY_MAC[6] = {0x88, 0x13, 0xBF, 0x0D, 0x25, 0x98};  // MAC จาก test blink ของ GATEWAY
-const uint8_t WIFI_CHANNEL = 4;                                  // ช่องที่ gateway พิมพ์ออกมา
+const uint8_t WIFI_CHANNEL = 4;                                  // ช่องที่ gateway พิมพ์ออกมา (ใช้เฉพาะตอนไม่ได้ต่อ WiFi)
 const float CAL_FACTOR = 1113.43f;                                // จาก 2.6
 // ========================
 
@@ -25,6 +28,27 @@ const float    MOCK_FULL_G  = 350.0f;          // แก้วเต็ม (แ�
 const float    MOCK_EMPTY_G = 120.0f;          // แก้วเปล่า ต่ำกว่านี้ = เติมน้ำใหม่อัตโนมัติ
 const float    MOCK_SIP_G   = 25.0f;           // จิบหนึ่งครั้ง
 const uint32_t MOCK_SIP_EVERY_MS = 60000;      // จิบอัตโนมัติทุก 1 นาที (0 = ปิด ใช้คำสั่ง Serial อย่างเดียว)
+// ===================================================================
+
+// ===== E6: OTA ผ่าน WiFi (เปิดตลอดไว้ทำงานสะดวก) =====
+// 1 = node ต่อ WiFi เดียวกับ gateway แล้วเปิด ArduinoOTA ค้างไว้ตลอดที่บอร์ดตื่นอยู่
+//     ได้ช่อง WiFi ตรงกับ gateway เอง ไม่ต้องแก้ WIFI_CHANNEL
+//     ต้องมี node/secrets.h (WIFI_SSID, WIFI_PASS, OTA_PASSWORD) ถ้าไม่มี/ต่อไม่ติด → กลับไปใช้ WIFI_CHANNEL แบบเดิม
+// 0 = ปิด (ไม่ต่อ WiFi เลย ESP-NOW อย่างเดียว) ใช้ตอนเดโมด้วยแบตถ้าไฟตกบ่อย
+// PlatformIO: ใส่ -DNODE_OTA=0 ใน build_flags ของ env:node ก็ได้
+#ifndef NODE_OTA
+#define NODE_OTA 1
+#endif
+#if NODE_OTA
+#include <ArduinoOTA.h>
+#include <ESPmDNS.h>
+#endif
+#ifndef OTA_HOSTNAME
+#define OTA_HOSTNAME "smartcoaster-node1"
+#endif
+const uint32_t WIFI_JOIN_TIMEOUT_MS = 10000;    // รอต่อ WiFi ตอนบูตนานสุดเท่านี้ ไม่ติด = ทำงานแบบเดิม
+bool otaReady = false;                          // true = ต่อ WiFi ได้และ OTA พร้อม
+uint8_t espnowChannel = WIFI_CHANNEL;           // ช่องที่ใช้จริง (ต่อ WiFi ได้ = ช่องของ router)
 // ===================================================================
 
 const uint8_t NODE_ID = 1;
@@ -255,6 +279,76 @@ void debugSave() {
   dbg.putUInt("noAck", noAckRounds);
 }
 
+// ---------- E6: WiFi + OTA ----------
+// ต่อ WiFi เดียวกับ gateway (ไม่ต่อ = คืน false แล้วใช้ WIFI_CHANNEL แบบเดิม)
+bool wifiJoin() {
+#if NODE_OTA && defined(WIFI_SSID) && defined(OTA_PASSWORD)
+  if (strlen(OTA_PASSWORD) == 0) {
+    Serial.println("[OTA] ปิดอยู่: OTA_PASSWORD ว่างใน node/secrets.h → ใช้ ESP-NOW อย่างเดียว");
+    return false;
+  }
+  WiFi.setHostname(OTA_HOSTNAME);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("[WiFi] ต่อ \"%s\"", WIFI_SSID);
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_JOIN_TIMEOUT_MS) { delay(250); Serial.print('.'); }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.printf("\n[WiFi] ต่อไม่ติด → ไม่มี OTA รอบนี้ ใช้ช่อง %d แบบเดิม (รีบูตเพื่อลองใหม่)\n", WIFI_CHANNEL);
+    WiFi.disconnect(false, false);   // หยุดสแกนหา router ไม่งั้นวิทยุกระโดดช่อง ESP-NOW หลุด
+    WiFi.setAutoReconnect(false);
+    return false;
+  }
+  WiFi.setAutoReconnect(true);
+  espnowChannel = WiFi.channel();
+  if (TX_POWER_QDBM > 0) esp_wifi_set_max_tx_power(TX_POWER_QDBM);   // ตั้งซ้ำหลังต่อ เผื่อ driver รีเซ็ตค่า
+  Serial.printf("\n[WiFi] OK IP=%s ช่อง %d (ต้องตรงกับที่ gateway พิมพ์)\n",
+                WiFi.localIP().toString().c_str(), espnowChannel);
+  if (espnowChannel != WIFI_CHANNEL)
+    Serial.printf("[WiFi] หมายเหตุ: ช่องจริง %d ไม่ตรง WIFI_CHANNEL=%d ใช้ช่องจริงแทนแล้ว\n", espnowChannel, WIFI_CHANNEL);
+  return true;
+#else
+  Serial.println(NODE_OTA ? "[OTA] ปิดอยู่: ยังไม่มี node/secrets.h (คัดลอกจาก secrets.example.h) → ใช้ ESP-NOW อย่างเดียว"
+                          : "[OTA] ปิดด้วย NODE_OTA=0 → ใช้ ESP-NOW อย่างเดียว");
+  return false;
+#endif
+}
+
+#if NODE_OTA
+void otaSetup() {
+#ifdef OTA_PASSWORD
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.setRebootOnSuccess(true);
+  ArduinoOTA.onStart([]() {
+    // อัปโหลดกินเวลา 20-40 วิ อยู่ใน handle() ทั้งก้อน → ปิด watchdog ของ loop ก่อน ไม่งั้นรีเซ็ตกลางทาง
+    disableLoopWDT();
+    digitalWrite(STATUS_LED, HIGH);   // ไฟค้างตลอดระหว่างรับ firmware
+    Serial.println("[OTA] เริ่มรับ firmware ใหม่ (หยุดส่งข้อมูลชั่วคราว ค่าที่ค้างในคิวหายตอนรีบูต)");
+  });
+  ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
+    static int lastPct = -1;
+    int pct = total ? (int)(done * 100UL / total) : 0;
+    if (pct / 10 != lastPct / 10) { lastPct = pct; Serial.printf("[OTA] %d%%\n", pct); }
+  });
+  ArduinoOTA.onEnd([]() { Serial.println("[OTA] เสร็จ 100% → รีบูตเข้าโค้ดใหม่"); });
+  ArduinoOTA.onError([](ota_error_t e) {
+    const char *why = e == OTA_AUTH_ERROR    ? "รหัสผ่านผิด" :
+                      e == OTA_BEGIN_ERROR   ? "เริ่มไม่ได้ (เช็ค Partition Scheme ต้องมี OTA)" :
+                      e == OTA_CONNECT_ERROR ? "ต่อกับคอมไม่ได้" :
+                      e == OTA_RECEIVE_ERROR ? "รับข้อมูลขาด (WiFi ไม่นิ่ง/ไฟตก)" :
+                      e == OTA_END_ERROR     ? "ตรวจ firmware ไม่ผ่าน" : "ไม่ทราบสาเหตุ";
+    Serial.printf("[OTA] ล้มเหลว: %s (code %d) — ทำงานต่อด้วยโค้ดเดิม\n", why, (int)e);
+    digitalWrite(STATUS_LED, LOW);
+    enableLoopWDT();
+  });
+  ArduinoOTA.begin();
+  otaReady = true;
+  Serial.printf("[OTA] พร้อม: เลือก Port \"%s at %s\" ใน Arduino IDE\n",
+                OTA_HOSTNAME, WiFi.localIP().toString().c_str());
+#endif
+}
+#endif
+
 void setup() {
 #if DISABLE_BROWNOUT
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);   // ปิดตัวตรวจไฟตก (ดูคำเตือนด้านบน)
@@ -290,8 +384,9 @@ void setup() {
   markStage(1);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
   if (TX_POWER_QDBM > 0) esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+  bool wifiJoined = wifiJoin();
+  if (!wifiJoined) esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
   if (esp_now_init() != ESP_OK) {
     Serial.println("ESP-NOW init FAILED");
     while (true) blink(10, 50, 50);          // กะพริบรัวไม่หยุด = ESP-NOW เริ่มไม่ได้
@@ -301,7 +396,8 @@ void setup() {
 
   esp_now_peer_info_t peer = {};
   memcpy(peer.peer_addr, GATEWAY_MAC, 6);
-  peer.channel = WIFI_CHANNEL;
+  peer.channel = wifiJoined ? 0 : WIFI_CHANNEL;   // 0 = ตามช่องของ WiFi ที่ต่ออยู่
+  peer.ifidx = WIFI_IF_STA;
   peer.encrypt = false;
   if (esp_now_add_peer(&peer) != ESP_OK) Serial.println("add peer FAILED");
   bootId = (uint16_t)esp_random();
@@ -310,7 +406,11 @@ void setup() {
   // watchdog: ถ้า loop() ค้างเกิน ~5 วิ (เช่นไฟตกจนชิปเพี้ยนแต่ไม่รีเซ็ต) ให้รีเซ็ตตัวเองแล้วเริ่มใหม่
   // บูตครั้งถัดไปจะขึ้นว่า "WATCHDOG (ค้าง)" ใน node debug
   enableLoopWDT();
-  Serial.printf("Node %d ready on channel %d (boot_id=%u)\n", NODE_ID, WIFI_CHANNEL, bootId);
+#if NODE_OTA
+  if (wifiJoined) otaSetup();
+#endif
+  Serial.printf("Node %d ready on channel %d (boot_id=%u)%s\n", NODE_ID, espnowChannel, bootId,
+                otaReady ? "  OTA on" : "");
 }
 
 // ---------- คิว ----------
@@ -363,6 +463,9 @@ void loop() {
   }
 #endif
   debugSave();
+#if NODE_OTA
+  if (otaReady) ArduinoOTA.handle();   // เรียกทุกรอบ loop (บ่อยมาก เพราะ loop ส่วนใหญ่ return ทันที)
+#endif
   static uint32_t last = 0;
   if (millis() - last < SEND_EVERY_MS) return;
   last = millis();
