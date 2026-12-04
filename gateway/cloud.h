@@ -26,8 +26,9 @@ inline uint64_t epochMs() {
 struct UpItem {
   char path[12];    // "readings" / "drinks" / "refills"
   char key[32];     // key เรียงตามเวลา เช่น 1763456789012-1-42  ("" = ให้ Firebase สร้างเอง)
-  bool latest;      // เขียนทับ /latest ด้วย (เฉพาะค่าสด ไม่ใช่ค่าที่ค้างใน flash)
-  uint32_t rxMs;    // T08: millis() ตอน gateway รับแพ็กเก็ตนี้ (0 = ไม่วัด เช่นรายการที่อ่านกลับจาก flash)
+  bool latest;      // เขียนทับ /latest/<node> ด้วย (เฉพาะค่าสด ไม่ใช่ค่าที่ค้างใน flash)
+  uint8_t node;     // node_id เจ้าของข้อมูล ใช้เลือก /latest/<node>
+  uint32_t rxMs;    // T08: millis() ตอน gateway รับแพ็กเก็ตนี้ (0 = ไม่วัด เช่นรายการจาก flash หรือ node จำลอง)
   uint32_t ageMs;   // T08: node วัดค่านี้มาแล้วกี่ ms ก่อนส่ง (age_ms)
   char body[700];   // JSON (T08 เพิ่ม boot_id / gw_up_s / srv_ts จึงขยายจาก 600)
 };
@@ -76,16 +77,16 @@ int fbRequest(const char *method, const String &path, const String &body) {
   return code;
 }
 
-// อัปโหลด 1 รายการ: ถ้ามี key ใช้ PATCH ครั้งเดียวเขียนทั้ง /readings/<key> และ /latest
+// อัปโหลด 1 รายการ: ถ้ามี key ใช้ PATCH ครั้งเดียวเขียนทั้ง /readings/<key> และ /latest/<node>
 bool fbUpload(const UpItem &it) {
   if (it.key[0]) {
     String b = String("{\"") + it.path + "/" + it.key + "\":" + it.body;
-    if (it.latest) b += String(",\"latest\":") + it.body;
+    if (it.latest) b += String(",\"latest/") + String((int)it.node) + "\":" + it.body;
     b += "}";
     return fbRequest("PATCH", "/", b) == 200;
   }
   int code = fbRequest("POST", String("/") + it.path, it.body);
-  if (code == 200 && it.latest) fbRequest("PUT", "/latest", it.body);
+  if (code == 200 && it.latest) fbRequest("PUT", String("/latest/") + String((int)it.node), it.body);
   return code == 200;
 }
 

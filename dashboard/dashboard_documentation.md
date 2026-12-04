@@ -100,7 +100,7 @@ dashboard/
 
 | path | ใช้ในหน้า | field ที่ใช้ |
 |---|---|---|
-| `/latest` | ทั้ง 2 หน้า | `node_id`, `seq`, `ts`, `weight_g`, `dist_cm`, `rssi`, `room_t`, `room_rh`, `sound_p2p`, `motion_count`, `ml_today`, `ai_p`, `sign_up`, `estop`, `demo` |
+| `/latest/<node_id>` (เลือก node จาก dropdown มุมบนซ้าย) | ทั้ง 2 หน้า | `node_id`, `seq`, `ts`, `weight_g`, `dist_cm`, `rssi`, `room_t`, `room_rh`, `sound_p2p`, `motion_count`, `ml_today`, `ai_p`, `sign_up`, `estop`, `demo` |
 | `/drinks` (7 วันย้อนหลัง) | Hydration | `ts`, `ml` (= น้ำหนักที่หายไป g), `ml_today`, `w_from`, `w_to` (น้ำหนักก่อน/หลังดื่ม) |
 | `/refills` (7 วันย้อนหลัง) | Hydration | `ts`, `ml` (น้ำหนักที่เพิ่มขึ้น g), `w_from`, `w_to` |
 | `/readings` (ตั้งแต่ 00:00 ของวันนี้) | Sensors & System | `ts`, `weight_g`, `room_t`, `room_rh` |
