@@ -103,7 +103,7 @@ function updateDeviceOnlineStatus() {
     if (stateText) stateText.textContent = "Online";
     if (connDot) connDot.className = "pulse-dot online";
     if (statusEl) {
-      statusEl.textContent = `LIVE FIREBASE${isDemoSpeed ? " (DEMO SPEED)" : ""} | NODE ${currentNodeId}`;
+      statusEl.textContent = `LIVE FIREBASE${isDemoSpeed ? " (VIDEO MODE)" : ""} | NODE ${currentNodeId}`;
     }
     if (lastUpdateEl) {
       lastUpdateEl.textContent = "UPDATED: " + new Date(lastTelemetryTs).toLocaleTimeString("en-GB");

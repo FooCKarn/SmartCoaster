@@ -193,7 +193,7 @@ dashboard/
 | `estop` | ปุ่มหยุดฉุกเฉิน (ISR) | `gateway.ino` (`onStop()`) |
 | `line_sent` | ส่ง LINE อัตโนมัติสำเร็จ (HTTP 200) ระหว่างป้ายยกค้าง | `gateway.ino` (`netTask`), `line_push.h`, ตัดสินใจโดย `line_notify.h` |
 | `ts` | เวลาตอนวัด (epoch ms) ถ้ายังไม่ได้เวลา NTP ให้ Firebase ใส่เองด้วย server timestamp | `gateway.ino` (`stampItem()`), `cloud.h` (`epochMs()`) |
-| `demo` | มีเมื่อ `DEMO_SPEED` ≠ 1 (โหมดเร่งเวลาถ่ายวิดีโอ) | `gateway.ino` (`stampItem()`) |
+| `demo` | มีเมื่อ `VIDEO_MODE` = 1 (โหมดเกณฑ์เวลาสั้นถ่ายวิดีโอ) | `gateway.ino` (`stampItem()`) |
 
 รายการใน `/drinks` (และ `/refills`) ถูกสร้างใน `nodeTask` เมื่อ `drink_detect.h` ตรวจพบเหตุการณ์ดื่มหรือเติมน้ำ ประกอบด้วย `ts`, `node_id`, `type`, `ml` (น้ำหนักที่หายไป/เพิ่มขึ้น), `ml_today`, `w_from` และ `w_to` (น้ำหนักก่อนและหลัง) หน้า Hydration อ่านทั้ง `/drinks` และ `/refills` (เติมน้ำแสดงในรายการ Recent Drinks แต่ไม่นับรวมใน `ml_today` ml/hr หรือกราฟ 7 วัน)
 

@@ -118,7 +118,7 @@ def load_firebase(path):
                     for v in (db.get("drinks") or {}).values()
                     if isinstance(v, dict) and v.get("ts") and not v.get("demo"))
     if not readings:
-        sys.exit("ไม่พบ readings ที่มี ai_x ในไฟล์ export (gateway เวอร์ชันใหม่ต้องรันเก็บข้อมูลก่อน และต้องปิด DEMO_SPEED)")
+        sys.exit("ไม่พบ readings ที่มี ai_x ในไฟล์ export (gateway เวอร์ชันใหม่ต้องรันเก็บข้อมูลก่อน และต้องปิด VIDEO_MODE)")
     readings.sort(key=lambda r: r["ts"])
     last_ts = readings[-1]["ts"]
     X, y, T = [], [], []

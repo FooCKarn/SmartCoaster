@@ -1,7 +1,7 @@
 // gateway/line_notify.h — ตัดสินใจ "เมื่อไหร่ / ระดับไหน / ข้อความอะไร" จะส่ง LINE ตามที่ AI ประเมิน
 // ไม่ใช้ไลบรารี Arduino (ทดสอบบนคอมได้ เหมือน drink_detect.h)
 //
-// เวลาทั้งหมดในไฟล์นี้เป็น "นาทีในระบบ" = millis()/60000 * DEMO_SPEED (gateway.ino คำนวณให้ผ่าน nowMin)
+// เวลาทั้งหมดในไฟล์นี้เป็น "นาทีจริง" นับจากบูต = millis()/60000 (gateway.ino คำนวณให้ผ่าน nowMin)
 //
 // กติกา
 //   - ป้ายต้องยกอยู่ (AI/กฎตายตัวสั่งยก) และไม่ใช่ช่วงเวลาเงียบ
@@ -144,11 +144,12 @@ static inline int lineSuggestMl(float mlLastHour, float roomT, float base = 100)
   return (int)(roundf(s / 10.0f) * 10.0f);
 }
 
-// นาที → ข้อความอ่านง่าย: "45 นาที", "2 ชม. 5 นาที", "มากกว่า 1 วัน" (กันตัวเลขอย่าง 2600 นาที)
+// นาที → ข้อความอ่านง่าย: "40 วินาที", "45 นาที", "2 ชม. 5 นาที", "มากกว่า 1 วัน" (กันตัวเลขอย่าง 2600 นาที)
 static inline const char *lnMins(float m, char *buf, size_t n) {
   if (!isfinite(m) || m < 0) m = 0;
   if (m >= 24 * 60)  snprintf(buf, n, "มากกว่า 1 วัน");
   else if (m >= 120) snprintf(buf, n, "%d ชม. %d นาที", (int)m / 60, (int)m % 60);
+  else if (m < 1)    snprintf(buf, n, "%.0f วินาที", m * 60.0f);
   else               snprintf(buf, n, "%.0f นาที", m);
   return buf;
 }

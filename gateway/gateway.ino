@@ -7,16 +7,14 @@
 //
 // ===== โหมดอัดคลิป =====
 // VIDEO_MODE 1 = ตั้งค่าสำหรับอัดคลิป checkpoint/demo (เปลี่ยนเลขนี้ตัวเดียวแล้วอัปโหลด)
-//   - เร่งเวลา DEMO_SPEED 60 (1 วินาที = 1 นาที)  "ไม่ได้ดื่ม 60 นาที" = 60 วินาที → ยกธง + LINE เอง
+//   - เวลาเป็นเวลาจริงเสมอ แต่ลดเกณฑ์ให้สั้นลง: ไม่ได้ดื่ม 1 นาที → ยกธง, LINE เตือนหลังยกค้าง 10 วินาที (ข้อความบอกเวลาจริง ไม่ใช่เวลาเร่ง)
+//   - LINE ทุกข้อความขึ้นต้นด้วย [โหมดทดสอบ] กันลืมปิดโหมดนี้หลังอัดคลิป
 //   - อุ่นเครื่อง 30 วิ, ป้ายกันกระพือ 15 วิ, ยกแก้วค้างไม่เกิน 30 วิ (แทน 60 วิ / 60 วิ / 3 นาที)
 //   - LINE ได้ 50 ข้อความ/วัน (ซ้อมหลายรอบไม่ติดเพดาน)
 //   - Serial พิมพ์ [CLOUD] OK ทุกครั้งที่ส่งขึ้น Firebase สำเร็จ และ [STATUS] ทุก 30 วิ
 // อัดเสร็จแล้วเปลี่ยนกลับเป็น 0 แล้วอัปโหลดใหม่
 #ifndef VIDEO_MODE
 #define VIDEO_MODE 0
-#endif
-#if VIDEO_MODE && !defined(DEMO_SPEED)
-#define DEMO_SPEED 60
 #endif
 #include <WiFi.h>
 #include <esp_now.h>
@@ -46,18 +44,15 @@ const int DHT_PIN = 14, PIR_PIN = 27, SND_AO = 35, SND_DO = 32;
 const int SERVO_PIN = 18, STOP_BTN = 33, LED = 2;
 
 // ===== ตั้งค่า AI / ป้าย / LINE =====
-// DEMO_SPEED: 1 = เวลาจริง, 60 = เร่งเวลา 60 เท่า (1 วินาที = 1 นาที) ไว้ถ่ายวิดีโอ
-// ตอนเร่งเวลา ข้อมูลที่ส่งขึ้น Firebase จะติด demo:true และ ai/train.py จะไม่เอาไปเทรน
-#ifndef DEMO_SPEED
-#define DEMO_SPEED 1
-#endif
+// เวลาทุกอย่างในระบบเป็นเวลาจริง (ไม่มีการเร่งเวลา) โหมดอัดคลิป (VIDEO_MODE) แค่ลดเกณฑ์ให้สั้นลง
+// ตอน VIDEO_MODE ข้อมูลที่ส่งขึ้น Firebase จะติด demo:true และ ai/train.py จะไม่เอาไปเทรน
 const float    AI_P_UP        = 0.70f;  // ความเสี่ยง ≥ นี้ → ยกป้าย (บนชุด test: ป้ายยก ~27 % ของเวลา, ถูก 72 %)
 const float    AI_P_DOWN      = 0.62f;  // ความเสี่ยง ≤ นี้ → ลดป้าย (ห่างกันไว้กันป้ายกระพือ)
-const float    HOLD_DOWN_MIN  = 15;     // ดื่มแล้ว ป้ายลงค้างอย่างน้อยกี่นาที
+const float    HOLD_DOWN_MIN  = VIDEO_MODE ? 0.25f : 15;     // ดื่มแล้ว ป้ายลงค้างอย่างน้อยกี่นาที (นาทีจริง)
 // LINE: ปรับละเอียดได้ใน LineNotifyConfig (line_notify.h) ค่าด้านล่างถูกนำไปใส่ใน setup()
-const float    LINE_AFTER_MIN   = 10;   // ป้ายยกค้างกี่นาทีแล้วยังไม่ดื่ม → ส่ง LINE ครั้งแรก (นาที คูณ DEMO_SPEED)
-const float    LINE_REPEAT_MIN  = 30;   // ยังไม่ดื่ม → เตือนซ้ำห่างกันกี่นาที
-const float    LINE_MIN_GAP_MIN = 20;   // ทุกข้อความห่างกันอย่างน้อย (กันโควตาหมด)
+const float    LINE_AFTER_MIN   = VIDEO_MODE ? 10.0f / 60 : 10;   // ป้ายยกค้างกี่นาทีแล้วยังไม่ดื่ม → ส่ง LINE ครั้งแรก (นาทีจริง)
+const float    LINE_REPEAT_MIN  = VIDEO_MODE ? 30.0f / 60 : 30;   // ยังไม่ดื่ม → เตือนซ้ำห่างกันกี่นาที
+const float    LINE_MIN_GAP_MIN = VIDEO_MODE ? 20.0f / 60 : 20;   // ทุกข้อความห่างกันอย่างน้อย (กันโควตาหมด)
 const int      LINE_MAX_PER_DAY = VIDEO_MODE ? 50 : 6;    // เพดานข้อความอัตโนมัติต่อวัน
 // ส่งหาใคร: ตั้ง LINE_USER_ID ใน secrets.h (LINE Developers → Messaging API → "Your user ID") = ส่งเฉพาะเจ้าของ (push)
 // ถ้าไม่ตั้ง จะ broadcast หาเพื่อนทุกคนของ Official Account เหมือนเดิม
@@ -82,18 +77,18 @@ const int      SERVO_UP_DIR   = -1;    // ทิศตอนยกป้าย (
 const uint32_t AI_EVERY_MS = 10000;     // คำนวณ AI ทุก 10 วินาที
 // อุ่นเครื่องหลังบูต: ช่วงนี้ AI คำนวณได้แต่ห้ามยกป้าย
 // เพราะยังไม่มีข้อมูลจาก node / PIR ยังไม่นิ่ง → AI จะเข้าใจว่า "ไม่มีคน" (present=0) แล้วยกป้ายทันทีหลังอัปโค้ด
-// เวลาจริง ไม่คูณ DEMO_SPEED (PIR ส่วนใหญ่ต้องอุ่นเครื่อง ~30–60 วินาที)
+// (PIR ส่วนใหญ่ต้องอุ่นเครื่อง ~30–60 วินาที)
 const uint32_t AI_WARMUP_MS = VIDEO_MODE ? 30000 : 60000;
 
 // ===== กติกาสำหรับใช้งานจริง (ดู docs/real-world-cases.md) =====
-// ทุกค่าเป็นเวลาจริง ยกเว้นที่เขียนว่า "นาที (คูณ DEMO_SPEED)"
+// ทุกค่าเป็นเวลาจริง
 const bool     REQUIRE_PRESENT   = true;    // ยกป้ายเฉพาะตอนมีคนอยู่หน้าแก้ว (ไม่มีคนเห็น ยกไปก็เปล่า)
-const float    MAX_NO_DRINK_MIN  = VIDEO_MODE ? 60 : 90;      // นาที (คูณ DEMO_SPEED) ไม่ได้ดื่มนานเท่านี้ ยกป้ายเลยไม่ต้องรอ AI
+const float    MAX_NO_DRINK_MIN  = VIDEO_MODE ? 1 : 90;       // นาทีจริง ไม่ได้ดื่มนานเท่านี้ ยกป้ายเลยไม่ต้องรอ AI
 const uint32_t NODE_STALE_MS     = 60000;   // node เงียบเกินนี้ = ออฟไลน์/แบตหมด → ไม่รู้ว่าดื่มหรือยัง ห้ามยกป้ายใหม่
 const uint32_t CUP_AWAY_GRACE_MS = VIDEO_MODE ? 30000 : 180000;  // ยกแก้วออกไม่เกิน 3 นาที = น่าจะกำลังดื่ม ห้ามยกป้าย
 const uint32_t MIN_DWELL_MS      = VIDEO_MODE ? 15000 : 60000;   // ป้ายต้องค้างอย่างน้อย 1 นาทีก่อน AI จะเปลี่ยนอีก (กันกระพือ) การดื่มไม่ต้องรอ
 // ช่วงเวลาเงียบ (ชั่วโมงไทย): ไม่ยกป้าย ไม่ส่ง LINE และลดป้ายลง  ตั้ง START == END เพื่อปิด
-// ตอน DEMO_SPEED != 1 (ถ่ายวิดีโอ) จะไม่ใช้ช่วงเวลาเงียบ
+// ตอน VIDEO_MODE (ถ่ายวิดีโอ) จะไม่ใช้ช่วงเวลาเงียบ
 const int      QUIET_START_H     = 22;
 const int      QUIET_END_H       = 7;
 const uint32_t SENSE_EVERY_MS = 5000;   // อ่าน DHT11 / เสียง ทุก 5 วินาที
@@ -150,8 +145,8 @@ struct Lock {
   ~Lock() { xSemaphoreGive(stateMutex); }
 };
 
-// นาทีที่ผ่านไป (คูณ DEMO_SPEED แล้ว)
-float minsSince(uint32_t ms) { return (millis() - ms) / 60000.0f * DEMO_SPEED; }
+// นาทีจริงที่ผ่านไป
+float minsSince(uint32_t ms) { return (millis() - ms) / 60000.0f; }
 // นาทีที่ไม่ได้ดื่ม สำหรับแสดงผล / ส่งขึ้น cloud / LINE: ตัดไว้ไม่เกิน 1 วัน กันตัวเลขหลุดโลก (เช่น 2,600 นาที)
 const float MINS_DISPLAY_CAP = 24 * 60;
 float minsSinceDrinkCapped(uint32_t lastDrinkMs) { return min(minsSince(lastDrinkMs), MINS_DISPLAY_CAP); }
@@ -174,8 +169,8 @@ float guardSlow(float v, float cur, float lo, float hi, float jump, int &strikes
   if (++strikes >= 3) { strikes = 0; return v; }
   return cur;
 }
-float nowMin() { return millis() / 60000.0f * DEMO_SPEED; }       // "นาทีในระบบ" ให้ LineNotifier
-uint32_t scaledMinToMs(float m) { return (uint32_t)(m * 60000.0f / DEMO_SPEED); }
+float nowMin() { return millis() / 60000.0f; }       // นาทีนับจากบูต (เวลาจริง) ให้ LineNotifier
+uint32_t minToMs(float m) { return (uint32_t)(m * 60000.0f); }
 
 // ---------------- servo ----------------
 void servoWrite(int deg) {
@@ -326,7 +321,7 @@ void stampItem(UpItem &it, JsonDocument &doc, uint32_t sampleAgeMs, const char *
     doc["ts"][".sv"] = "timestamp";      // ยังไม่ได้เวลา NTP ให้ Firebase ใส่เวลาเอง
     it.key[0] = 0;
   }
-  if (DEMO_SPEED != 1) doc["demo"] = true;
+  if (VIDEO_MODE) doc["demo"] = true;
 }
 
 void queueUpload(UpItem &it, JsonDocument &doc) {
@@ -348,11 +343,7 @@ void saveDrinkStateLocked() {
 
 void restoreDrinkStateLocked(const struct tm &now) {
   uint64_t last = prefs.getULong64("lastDrink", 0);
-  if (DEMO_SPEED != 1) {
-    // โหมดเร่งเวลา: อายุจริงจาก flash จะถูกคูณ DEMO_SPEED (ดื่มเมื่อ 43 นาทีก่อน → 2,580 "นาที") ไม่คืนค่า เริ่มนับใหม่
-    S.lastDrinkMs = millis();
-    Serial.println("[DRINK] DEMO_SPEED != 1: ไม่คืนเวลาดื่มล่าสุดจาก flash เริ่มนับใหม่");
-  } else if (last && epochMs() > last && epochMs() - last < 7ULL * 86400000ULL) {
+  if (last && epochMs() > last && epochMs() - last < 7ULL * 86400000ULL) {
     // ลบแบบ unsigned: millis() - อายุ จะวนค่า แต่ minsSince() ลบกลับได้อายุจริง
     S.lastDrinkMs = millis() - (uint32_t)(epochMs() - last);
     Serial.printf("[DRINK] คืนค่าจาก flash: ดื่มล่าสุด %.0f นาทีที่แล้ว\n", (epochMs() - last) / 60000.0);
@@ -372,14 +363,14 @@ void handleDrinkLocked(const NodeMsg &m, DrinkEvent ev, float amount) {
     if (S.histCount < 32) S.histCount++;
     S.lastDrinkMs = millis();
     S.mlToday = min(S.mlToday + amount, ML_TODAY_MAX);
-    S.holdUntilMs = millis() + scaledMinToMs(HOLD_DOWN_MIN);
+    S.holdUntilMs = millis() + minToMs(HOLD_DOWN_MIN);
     setSignLocked(false, "ดื่มแล้ว");
     saveDrinkStateLocked();
   }
   if (ev == EV_CUP_BACK && S.signUp) {
     // ยกแก้วขึ้นแล้ววางกลับขณะธงยกอยู่ (น้ำลดไม่ถึงเกณฑ์) ถือว่าดื่มแล้ว: ลดธง นับเวลาดื่มล่าสุดใหม่ และพักธง (ไม่มียอด ml)
     S.lastDrinkMs = millis();
-    S.holdUntilMs = millis() + scaledMinToMs(HOLD_DOWN_MIN);
+    S.holdUntilMs = millis() + minToMs(HOLD_DOWN_MIN);
     setSignLocked(false, "ยกแก้ววางกลับ");
     saveDrinkStateLocked();
   }
@@ -520,7 +511,7 @@ void sensorTask(void *) {
         saveDrinkStateLocked();
       }
       S.quiet = false;
-      if (haveTime && DEMO_SPEED == 1 && QUIET_START_H != QUIET_END_H) {
+      if (haveTime && !VIDEO_MODE && QUIET_START_H != QUIET_END_H) {
         int h = now.tm_hour;
         S.quiet = QUIET_START_H < QUIET_END_H ? (h >= QUIET_START_H && h < QUIET_END_H)
                                               : (h >= QUIET_START_H || h < QUIET_END_H);
@@ -717,8 +708,14 @@ void netTask(void *) {
       } else {
         String resp;
         const bool toUser = strlen(LINE_USER_ID) > 0;
-        int code = toUser ? linePush(LINE_TOKEN, LINE_USER_ID, lm.text, &resp)
-                          : lineBroadcast(LINE_TOKEN, lm.text, &resp);
+        const char *txt = lm.text;
+        char tagged[520];
+        if (VIDEO_MODE) {                // กันลืมปิดโหมดอัดคลิป: ทุกข้อความขึ้นต้น [โหมดทดสอบ]
+          int k = snprintf(tagged, sizeof(tagged), "[โหมดทดสอบ] %s", lm.text);
+          if (k > 0 && (size_t)k < sizeof(tagged)) txt = tagged;
+        }
+        int code = toUser ? linePush(LINE_TOKEN, LINE_USER_ID, txt, &resp)
+                          : lineBroadcast(LINE_TOKEN, txt, &resp);
         Serial.printf("[LINE] %s -> %d\n", toUser ? "push" : "broadcast", code);
         if (code != 200 && resp.length()) Serial.println(resp);
         if (lm.autoAlert) {
@@ -792,6 +789,7 @@ void setup() {
   S.ln.cfg.minGapMin      = LINE_MIN_GAP_MIN;
   S.ln.cfg.urgentNoDrinkMin = MAX_NO_DRINK_MIN;   // ตรงกับกฎตายตัวที่ยกป้ายเลย
   S.ln.cfg.maxPerDay      = LINE_MAX_PER_DAY;
+  S.ln.cfg.retryAfterMin  = VIDEO_MODE ? 10.0f / 60 : 1;
   stateMutex  = xSemaphoreCreateMutex();
 
   WiFi.mode(WIFI_STA);
@@ -820,7 +818,8 @@ void setup() {
   xTaskCreate(netTask,    "net",    12288, nullptr, 1, nullptr);   // HTTPS/TLS ใช้ stack เยอะ
   xTaskCreate(otaTask,    "ota",    8192,  nullptr, 1, nullptr);   // E6: ArduinoOTA.handle()
 
-  Serial.printf("Gateway ready  (AI model: %s, DEMO_SPEED=%d, VIDEO_MODE=%d)\n", AI_TRAINED_ON, DEMO_SPEED, VIDEO_MODE);
+  Serial.printf("Gateway ready  (AI model: %s, VIDEO_MODE=%d)\n", AI_TRAINED_ON, VIDEO_MODE);
+  if (VIDEO_MODE) Serial.println("!!! VIDEO_MODE=1 เกณฑ์เวลาสั้นมาก (ไม่ดื่ม 1 นาทีก็ยกธง) ใช้อัดคลิปเท่านั้น อัดเสร็จตั้งเป็น 0 แล้วอัปโหลดใหม่ !!!");
   Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE");
 }
 
