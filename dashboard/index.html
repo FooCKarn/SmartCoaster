@@ -26,7 +26,13 @@
   <div class="controls">
     <div class="node-pill" id="devicePill" title="Device connection status">
       <span class="select-label">Device</span>
-      <span class="mono node-name">coaster-01</span>
+      <div class="node-picker" id="nodePicker">
+        <button type="button" class="node-trigger mono" id="nodeTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Select node" disabled>
+          <span id="nodeTriggerText">coaster-01</span>
+          <svg class="node-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <ul class="node-menu" id="nodeMenu" role="listbox" aria-label="Nodes" hidden></ul>
+      </div>
       <span class="device-status is-offline" id="deviceStatusBadge">
         <span class="status-dot" id="deviceDot"></span>
         <span id="deviceState">Offline</span>

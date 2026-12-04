@@ -31,6 +31,7 @@
 #include "line_push.h"
 #include "cloud.h"
 #include "drink_detect.h"
+#include "sim_nodes.h"      // จำลอง node 2, 3 (Scalability)
 #include "ai_model.h"
 #include "line_notify.h"   // ตัดสินใจเวลา/ระดับ/ข้อความ LINE ตามค่า AI
 #include "ota.h"           // E6: อัปเดต firmware ผ่าน WiFi (otaTask)
@@ -38,6 +39,7 @@
 // Arduino IDE สร้าง prototype ของฟังก์ชันไว้บนสุดของไฟล์อัตโนมัติ
 // ต้องประกาศชื่อ struct ไว้ก่อน ไม่งั้น linkStatFor() จะ error ว่า LinkStat does not name a type
 struct LinkStat;
+struct ExtraNode;   // extraFor() คืนพอยน์เตอร์ชนิดนี้ ต้องประกาศไว้ก่อนด้วยเหตุผลเดียวกัน
 void printStatus();
 
 const int DHT_PIN = 14, PIR_PIN = 27, SND_AO = 35, SND_DO = 32;
@@ -93,12 +95,25 @@ const int      QUIET_START_H     = 22;
 const int      QUIET_END_H       = 7;
 const uint32_t SENSE_EVERY_MS = 5000;   // อ่าน DHT11 / เสียง ทุก 5 วินาที
 const uint32_t RETRY_AGE_MS = 200;
+
+// ===== หลาย node (Scalability) =====
+// node 1 (PRIMARY_NODE_ID) = coaster จริงที่ต่อเซอร์โว/AI/LINE กับ gateway ตัวนี้
+// node อื่น (จริงหรือจำลอง) แยกสถานะการดื่มต่อ node แล้วอัปขึ้น /latest/<node_id> + /readings /drinks /refills ที่มี node_id
+// SIM_NODES = จำนวน node จำลอง (id 2, 3, ...) 0 = ปิด  หรือพิมพ์ f ใน Serial เพื่อเปิด/ปิดตอนรัน (ไม่ต้องอัปโหลดใหม่)
+#ifndef SIM_NODES
+#define SIM_NODES 0
+#endif
+const uint8_t  PRIMARY_NODE_ID = 1;
+const int      MAX_EXTRA_NODES = 6;     // node อื่นที่จำสถานะได้พร้อมกัน
+const int      SIM_MAX_NODES   = 4;
+const int      SIM_ON_COUNT    = 2;     // กด f แล้วเปิดกี่ node (id 2, 3)
+const uint32_t SIM_EVERY_MS    = 5000;  // ส่งค่าจำลองทุก 5 วิ เท่า node จริง
 // =====================================
 
 DHT dht(DHT_PIN, DHT11);
 
 // ---------------- FreeRTOS objects (E1) ----------------
-struct RxItem { NodeMsg m; int rssi; uint8_t mac[6]; };
+struct RxItem { NodeMsg m; int rssi; uint8_t mac[6]; bool sim; };   // sim = ข้อมูลจำลองจาก simTask (ไม่ต้องตอบ ACK)
 QueueHandle_t rxQueue;       // ESP-NOW callback → nodeTask
 QueueHandle_t uploadQueue;   // nodeTask → netTask  (UpItem)
 QueueHandle_t servoQueue;    // ใครก็ได้ → servoTask (มุมล่าสุด, ยาว 1 ใช้ xQueueOverwrite)
@@ -248,6 +263,7 @@ void servoTask(void *) {
 void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   if (len != sizeof(NodeMsg)) return;
   RxItem it;
+  it.sim = false;
   memcpy(&it.m, data, sizeof(NodeMsg));
   if (it.m.version != MSG_VERSION || it.m.type != MSG_DATA) return;
   it.rssi = info->rx_ctrl ? info->rx_ctrl->rssi : 0;
@@ -256,6 +272,7 @@ void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
 }
 
 void sendAck(const RxItem &it) {
+  if (it.sim) return;                    // node จำลองไม่มีวิทยุจริง ไม่ต้องตอบ
   if (!esp_now_is_peer_exist(it.mac)) {
     esp_now_peer_info_t peer = {};
     memcpy(peer.peer_addr, it.mac, 6);
@@ -387,6 +404,109 @@ void handleDrinkLocked(const NodeMsg &m, DrinkEvent ev, float amount) {
   }
 }
 
+// สร้างเอกสาร /drinks หรือ /refills ของ node ใดก็ได้ (node 1 และ node อื่นใช้ร่วมกัน)
+void queueDrinkDoc(const NodeMsg &m, DrinkEvent ev, float amount, float refBefore, float mlToday,
+                   bool sim, const char *suffix) {
+  UpItem d = {};
+  JsonDocument doc;
+  doc["node_id"] = m.node_id;
+  doc["type"]    = drinkEventName(ev);
+  doc["ml"]      = amount;                       // = น้ำหนักที่หายไป (g) ≈ ml
+  if (!isnan(refBefore)) {
+    doc["w_from"] = roundf(refBefore * 10) / 10;                                   // น้ำหนักก่อนดื่ม
+    doc["w_to"]   = roundf((ev == EV_DRINK ? refBefore - amount : refBefore + amount) * 10) / 10;  // หลังดื่ม
+  }
+  doc["ml_today"] = mlToday;
+  if (sim) doc["sim"] = true;                      // ข้อมูลจำลอง ai/train.py ไม่เอาไปเทรน
+  strlcpy(d.path, ev == EV_DRINK ? "drinks" : "refills", sizeof(d.path));
+  d.node = m.node_id;
+  stampItem(d, doc, m.age_ms, suffix);
+  queueUpload(d, doc);
+}
+
+// ---------------- node อื่นที่ไม่ใช่ node 1 (จริงหรือจำลอง) ----------------
+// ไม่ต่อกับ AI / ป้าย / LINE / เซอร์โว (ผูกกับ coaster บนโต๊ะของ gateway) แค่นับการดื่มแยกต่อ node แล้วอัปขึ้น Firebase พร้อม node_id
+// ค่าห้อง (DHT / เสียง / PIR) ใช้ของ gateway เพราะมีเซนเซอร์สภาพแวดล้อมชุดเดียว  สถานะอยู่ใน RAM รีบูตแล้วเริ่มนับใหม่
+struct ExtraNode {
+  bool used = false, sim = false;
+  uint8_t id = 0;
+  DrinkDetector drink;
+  uint32_t lastDrinkMs = 0;
+  float mlToday = 0;
+  int yday = -1;
+};
+ExtraNode extraNodes[MAX_EXTRA_NODES];
+
+ExtraNode *extraFor(uint8_t id) {                  // เรียกตอนถือ Lock
+  for (auto &e : extraNodes) if (e.used && e.id == id) return &e;
+  for (auto &e : extraNodes) if (!e.used) {
+    e = ExtraNode();
+    e.used = true; e.id = id; e.lastDrinkMs = millis(); e.yday = S.todayYday;
+    return &e;
+  }
+  return nullptr;
+}
+
+void handleExtraNode(const RxItem &it, const LinkStat &linkSt) {
+  const NodeMsg &m = it.m;
+  DrinkEvent ev = EV_NONE;
+  float amount = 0, refBefore = NAN, mlToday = 0;
+  UpItem up = {};
+  JsonDocument rec;
+  {
+    Lock l;
+    ExtraNode *e = extraFor(m.node_id);
+    if (!e) { Serial.printf("[NODE] node %u เกิน %d node ที่รองรับ ไม่นับ\n", m.node_id, MAX_EXTRA_NODES); return; }
+    if (it.sim) e->sim = true;
+    if (S.todayYday != -1) {                       // ขึ้นวันใหม่ → รีเซ็ตยอดวันนี้ของ node นี้
+      if (e->yday != -1 && e->yday != S.todayYday) e->mlToday = 0;
+      e->yday = S.todayYday;
+    }
+    refBefore = e->drink.refWeight();
+    ev = e->drink.update(guardWeight(m.weight_g), &amount);
+    if (ev == EV_DRINK) { e->lastDrinkMs = millis(); e->mlToday = min(e->mlToday + amount, ML_TODAY_MAX); }
+    else if (ev == EV_CUP_BACK) e->lastDrinkMs = millis();
+    mlToday = e->mlToday;
+
+    float dist = guardDist(m.dist_cm);
+    rec["node_id"]   = m.node_id;
+    rec["seq"]       = m.seq;
+    rec["weight_g"]  = m.weight_g;
+    rec["dist_cm"]   = m.dist_cm;
+    rec["batt_mv"]   = m.batt_mv;
+    rec["rssi"]      = it.rssi;
+    if (m.age_ms) rec["age_ms"] = m.age_ms;
+    rec["pkts_retried"] = linkSt.retried;
+    rec["room_t"]    = S.roomT;
+    rec["room_rh"]   = S.roomRH;
+    rec["sound_p2p"] = S.soundP2P;
+    rec["motion_count"] = (uint32_t)motionCount;
+    rec["cup"]       = e->drink.cupPresent();
+    rec["ml_today"]  = e->mlToday;
+    rec["mins_since_drink"] = minsSinceDrinkCapped(e->lastDrinkMs);
+    rec["sign_up"]   = false;                      // ป้าย/เซอร์โวมีแค่ node 1
+    rec["present"]   = dist >= 5 && dist < PRESENCE_CM;
+    rec["estop"]     = (bool)estop;
+    rec["line_sent"] = false;
+    if (it.sim) rec["sim"] = true;
+  }
+  if (ev == EV_DRINK)  Serial.printf("[NODE %u%s] ดื่ม %.0f ml (วันนี้ %.0f ml)\n", m.node_id, it.sim ? " sim" : "", amount, mlToday);
+  if (ev == EV_REFILL) Serial.printf("[NODE %u%s] เติมน้ำ +%.0f g\n", m.node_id, it.sim ? " sim" : "", amount);
+  if (!it.sim)
+    Serial.printf("RX node=%d seq=%lu w=%.1f d=%.1f rssi=%d age=%lums queued=%u\n",
+                  m.node_id, (unsigned long)m.seq, m.weight_g, m.dist_cm, it.rssi,
+                  (unsigned long)m.age_ms, m.queued);
+
+  char suffix[16];
+  snprintf(suffix, sizeof(suffix), "%u-%lu", m.node_id, (unsigned long)m.seq);
+  strlcpy(up.path, "readings", sizeof(up.path));
+  up.latest = (m.queued == 0 || m.age_ms < 15000);
+  up.node = m.node_id;
+  stampItem(up, rec, m.age_ms, suffix);
+  queueUpload(up, rec);
+  if (ev == EV_DRINK || ev == EV_REFILL) queueDrinkDoc(m, ev, amount, refBefore, mlToday, it.sim, suffix);
+}
+
 void nodeTask(void *) {
   RxItem it;
   for (;;) {
@@ -400,6 +520,7 @@ void nodeTask(void *) {
     }
     LinkStat &linkSt = linkStatFor(m);
     if (m.age_ms >= RETRY_AGE_MS) linkSt.retried++;
+    if (m.node_id != PRIMARY_NODE_ID) { handleExtraNode(it, linkSt); continue; }   // node อื่น: แยกสถานะ ไม่เกี่ยวกับ AI/ป้าย
 
     UpItem up = {};
     JsonDocument rec;
@@ -458,23 +579,14 @@ void nodeTask(void *) {
     // ทับ /latest เมื่อเป็นค่าสด: คิว node ว่าง หรือค่านี้วัดมาไม่เกิน 15 วิ
     // (เดิมเช็กแค่ queued==0 ถ้า node มีค่าค้างคิวตลอด /latest จะไม่ขยับ → dashboard ขึ้น Offline)
     up.latest = (m.queued == 0 || m.age_ms < 15000);
+    up.node = m.node_id;
     stampItem(up, rec, m.age_ms, suffix);
     queueUpload(up, rec);
 
     if (ev == EV_DRINK || ev == EV_REFILL) {
-      UpItem d = {};
-      JsonDocument doc;
-      doc["node_id"] = m.node_id;
-      doc["type"]    = drinkEventName(ev);
-      doc["ml"]      = amount;                       // = น้ำหนักที่หายไป (g) ≈ ml
-      if (!isnan(refBefore)) {
-        doc["w_from"] = roundf(refBefore * 10) / 10;                                   // น้ำหนักก่อนดื่ม
-        doc["w_to"]   = roundf((ev == EV_DRINK ? refBefore - amount : refBefore + amount) * 10) / 10;  // หลังดื่ม
-      }
-      { Lock l; doc["ml_today"] = S.mlToday; }
-      strlcpy(d.path, ev == EV_DRINK ? "drinks" : "refills", sizeof(d.path));
-      stampItem(d, doc, m.age_ms, suffix);
-      queueUpload(d, doc);
+      float mlToday;
+      { Lock l; mlToday = S.mlToday; }
+      queueDrinkDoc(m, ev, amount, refBefore, mlToday, false, suffix);
     }
   }
 }
@@ -687,7 +799,7 @@ void netTask(void *) {
       if (online && storeCount == 0) ok = fbUpload(it);
       if (!ok) {
         // เน็ตล่ม / ส่งไม่สำเร็จ / มีของค้างใน flash อยู่แล้ว (ต่อท้ายไว้ รักษาลำดับเวลา)
-        if (online && it.latest) fbRequest("PUT", "/latest", it.body);   // ให้ dashboard เห็นค่าล่าสุดไว้ก่อน
+        if (online && it.latest) fbRequest("PUT", String("/latest/") + String((int)it.node), it.body);   // ให้ dashboard เห็นค่าล่าสุดไว้ก่อน
         storeAppend(it);
       }
       digitalWrite(LED, LOW);
@@ -728,6 +840,29 @@ void netTask(void *) {
   }
 }
 
+// ---------------- node จำลอง (id 2, 3, ...) ----------------
+// สร้างแพ็กเก็ตปลอมแล้วใส่คิว rxQueue เหมือนมาจาก ESP-NOW จึงผ่าน nodeTask → Firebase เส้นทางเดียวกับ node จริงทุกอย่าง
+volatile uint8_t simNodes = SIM_NODES;   // จำนวน node จำลองที่เปิดอยู่ (0 = ปิด)
+
+void simTask(void *) {
+  SimNode nodes[SIM_MAX_NODES];
+  uint8_t active = 0;
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    uint8_t want = simNodes > SIM_MAX_NODES ? SIM_MAX_NODES : simNodes;
+    while (active < want) { nodes[active].begin(PRIMARY_NODE_ID + 1 + active, (uint16_t)esp_random()); active++; }
+    if (active > want) active = want;
+    for (uint8_t i = 0; i < active; i++) {
+      RxItem it = {};
+      it.m = nodes[i].next();
+      it.rssi = -50 - 6 * i;
+      it.sim = true;
+      xQueueSend(rxQueue, &it, 0);
+    }
+    vTaskDelayUntil(&wake, pdMS_TO_TICKS(SIM_EVERY_MS));
+  }
+}
+
 // ---------------- Serial (loop) ----------------
 void printStatus() {
   Lock l;
@@ -736,6 +871,10 @@ void printStatus() {
                 (unsigned long)fbOk, (unsigned long)fbFail, (unsigned long)storeCount,
                 (unsigned long)storeDropped, WiFi.status() == WL_CONNECTED ? "ok" : "DOWN",
                 (unsigned long)ESP.getFreeHeap());
+  for (auto &e : extraNodes)
+    if (e.used)
+      Serial.printf("  node %u%s: วันนี้ %.0f ml  ดื่มล่าสุด %.0f นาทีก่อน  แก้ว=%s\n", e.id, e.sim ? " (จำลอง)" : "",
+                    e.mlToday, minsSince(e.lastDrinkMs), e.drink.cupPresent() ? "วางอยู่" : "ไม่อยู่บนแท่น");
 }
 
 void handleSerialCommands() {
@@ -763,6 +902,10 @@ void handleSerialCommands() {
       int deg; { Lock l; deg = S.signUp ? SIGN_UP_DEG : SIGN_DOWN_DEG; }
       xQueueOverwrite(servoQueue, &deg);
       Serial.println("[ESTOP] ปลดหยุดฉุกเฉินแล้ว");
+    }
+    else if (c == 'f') {
+      simNodes = simNodes ? 0 : SIM_ON_COUNT;
+      Serial.printf("[SIM] node จำลอง %s\n", simNodes ? "เปิด (node 2, 3)" : "ปิด");
     }
     else if (c == 's') { printStatus(); }
   }
@@ -817,10 +960,12 @@ void setup() {
   xTaskCreate(aiTask,     "ai",     6144,  nullptr, 2, nullptr);
   xTaskCreate(netTask,    "net",    12288, nullptr, 1, nullptr);   // HTTPS/TLS ใช้ stack เยอะ
   xTaskCreate(otaTask,    "ota",    8192,  nullptr, 1, nullptr);   // E6: ArduinoOTA.handle()
+  xTaskCreate(simTask,    "sim",    4096,  nullptr, 2, nullptr);   // node จำลอง (ว่างเฉย ๆ ถ้า simNodes = 0)
 
   Serial.printf("Gateway ready  (AI model: %s, VIDEO_MODE=%d)\n", AI_TRAINED_ON, VIDEO_MODE);
   if (VIDEO_MODE) Serial.println("!!! VIDEO_MODE=1 เกณฑ์เวลาสั้นมาก (ไม่ดื่ม 1 นาทีก็ยกธง) ใช้อัดคลิปเท่านั้น อัดเสร็จตั้งเป็น 0 แล้วอัปโหลดใหม่ !!!");
-  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE");
+  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3");
+  if (SIM_NODES) Serial.printf("[SIM] เปิด node จำลอง %d ตัว (id 2..%d) ข้อมูลติด sim:true\n", SIM_NODES, 1 + SIM_NODES);
 }
 
 void loop() {

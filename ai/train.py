@@ -113,10 +113,10 @@ def load_firebase(path):
         db = json.load(f)
     readings = [r for r in (db.get("readings") or {}).values()
                 if isinstance(r, dict) and isinstance(r.get("ai_x"), list)
-                and len(r["ai_x"]) == len(FEATURES) and not r.get("demo") and r.get("ts")]
+                and len(r["ai_x"]) == len(FEATURES) and not r.get("demo") and not r.get("sim") and r.get("ts")]
     drinks = sorted((float(v["ts"]), float(v.get("ml", 0)))
                     for v in (db.get("drinks") or {}).values()
-                    if isinstance(v, dict) and v.get("ts") and not v.get("demo"))
+                    if isinstance(v, dict) and v.get("ts") and not v.get("demo") and not v.get("sim"))
     if not readings:
         sys.exit("ไม่พบ readings ที่มี ai_x ในไฟล์ export (gateway เวอร์ชันใหม่ต้องรันเก็บข้อมูลก่อน และต้องปิด VIDEO_MODE)")
     readings.sort(key=lambda r: r["ts"])
