@@ -985,7 +985,74 @@ function createNodeView() {
   };
 }
 
+// ============================================================================
+// หน้า login (E5): แสดงเมื่อ database rules ไม่ให้อ่านแบบไม่ล็อกอิน
+// ============================================================================
+const AUTH_ERRORS_TH = {
+  "auth/invalid-credential": "อีเมลหรือรหัสผ่านไม่ถูกต้อง ลองใหม่อีกครั้ง",
+  "auth/invalid-login-credentials": "อีเมลหรือรหัสผ่านไม่ถูกต้อง ลองใหม่อีกครั้ง",
+  "auth/wrong-password": "รหัสผ่านไม่ถูกต้อง ลองใหม่อีกครั้ง",
+  "auth/user-not-found": "ไม่พบบัญชีนี้ในระบบ ตรวจสอบอีเมลอีกครั้ง",
+  "auth/invalid-email": "รูปแบบอีเมลไม่ถูกต้อง",
+  "auth/missing-password": "กรุณากรอกรหัสผ่าน",
+  "auth/user-disabled": "บัญชีนี้ถูกปิดใช้งาน ติดต่อผู้ดูแลระบบ",
+  "auth/too-many-requests": "ลองเข้าสู่ระบบผิดหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่",
+  "auth/network-request-failed": "เชื่อมต่ออินเทอร์เน็ตไม่ได้ ตรวจสอบการเชื่อมต่อแล้วลองใหม่",
+  "auth/operation-not-allowed": "ยังไม่ได้เปิดการล็อกอินด้วยอีเมลใน Firebase Console",
+};
+const authErrorTh = (code) => AUTH_ERRORS_TH[code] || `เข้าสู่ระบบไม่สำเร็จ (${code || "unknown"}) ลองใหม่อีกครั้ง`;
+
+function showLogin() {
+  if (!$("login").hidden) return;
+  $("login").hidden = false;
+  document.body.classList.add("login-open");
+  setLoginLoading(false);
+  setTimeout(() => ($("email").value ? $("pass") : $("email")).focus(), 50);
+}
+function hideLogin() {
+  $("login").hidden = true;
+  document.body.classList.remove("login-open");
+  setLoginLoading(false);
+  loginError("");
+  $("pass").value = "";
+}
+function setLoginLoading(on) {
+  const btn = $("loginBtn");
+  btn.disabled = on;
+  btn.classList.toggle("is-loading", on);
+  btn.querySelector(".login-btn-text").textContent = on ? "กำลังเข้าสู่ระบบ..." : "เข้าสู่ระบบ";
+  $("email").readOnly = on;
+  $("pass").readOnly = on;
+}
+function loginError(msg, field) {
+  const box = $("loginError");
+  document.querySelectorAll(".login-input.is-invalid").forEach((el) => el.classList.remove("is-invalid"));
+  box.hidden = !msg;
+  box.textContent = msg || "";
+  if (!msg) return;
+  box.classList.remove("shake");
+  void box.offsetWidth;                       // restart animation
+  box.classList.add("shake");
+  if (field) {
+    $(field).closest(".login-input").classList.add("is-invalid");
+    $(field).focus();
+  }
+}
+function initLoginUi() {
+  if (!$("login")) return;
+  $("passToggle").addEventListener("click", () => {
+    const show = $("pass").type === "password";
+    $("pass").type = show ? "text" : "password";
+    $("passToggle").setAttribute("aria-pressed", String(show));
+    $("passToggle").setAttribute("aria-label", show ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน");
+  });
+  ["email", "pass"].forEach((id) => $(id).addEventListener("input", () => {
+    $(id).closest(".login-input").classList.remove("is-invalid");
+  }));
+}
+
 async function startLive() {
+  initLoginUi();
   $("status").textContent = "CONNECTING TO FIREBASE...";
   let firebaseConfig;
   try {
@@ -1013,18 +1080,30 @@ async function startLive() {
     lastTelemetryTs = null;
     updateDeviceOnlineStatus();
     if (String(err.code || err.message).toLowerCase().includes("permission")) {
-      $("login").hidden = false;
+      showLogin();
       $("status").textContent = "LOGIN REQUIRED (database rules)";
     } else {
       $("status").textContent = "FIREBASE ERROR: " + err.message;
     }
   };
 
-  $("login").addEventListener("submit", async (e) => {
+  $("loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const email = $("email").value.trim();
+    const pass = $("pass").value;
+    if (!email || !pass) {
+      loginError(!email ? "กรุณากรอกอีเมล" : "กรุณากรอกรหัสผ่าน", !email ? "email" : "pass");
+      return;
+    }
+    loginError("");
+    setLoginLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, $("email").value, $("pass").value);
+      await signInWithEmailAndPassword(auth, email, pass);
+      // สำเร็จ: onAuthStateChanged จะซ่อนหน้า login เอง
     } catch (err) {
+      setLoginLoading(false);
+      const field = ["auth/invalid-email", "auth/user-not-found"].includes(err.code) ? "email" : "pass";
+      loginError(authErrorTh(err.code), field);
       $("status").textContent = "LOGIN FAILED: " + err.code;
     }
   });
@@ -1038,7 +1117,7 @@ async function startLive() {
   onAuthStateChanged(auth, (user) => {
     unsubs.forEach((u) => u());
     unsubs = [];
-    $("login").hidden = true;
+    hideLogin();
     $("who").hidden = !user;
     $("whoEmail").textContent = user ? user.email : "";
 
@@ -1159,5 +1238,28 @@ function runTestMode() {
   setInterval(() => nodes.setLatest(latestOf()), 5000);
 }
 
-if (new URLSearchParams(location.search).has("test")) runTestMode();
+// ดูหน้าตา login โดยไม่ต้องมี Firebase: index.html?test&login
+// (รหัสผ่าน "demo" = ผ่าน, อย่างอื่น = แสดงข้อความ error)
+function previewLogin() {
+  initLoginUi();
+  showLogin();
+  $("loginForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!$("email").value.trim() || !$("pass").value) {
+      loginError(!$("email").value.trim() ? "กรุณากรอกอีเมล" : "กรุณากรอกรหัสผ่าน", !$("email").value.trim() ? "email" : "pass");
+      return;
+    }
+    loginError("");
+    setLoginLoading(true);
+    setTimeout(() => {
+      if ($("pass").value === "demo") hideLogin();
+      else { setLoginLoading(false); loginError(authErrorTh("auth/invalid-credential"), "pass"); }
+    }, 1200);
+  });
+}
+
+if (new URLSearchParams(location.search).has("test")) {
+  runTestMode();
+  if (new URLSearchParams(location.search).has("login")) previewLogin();
+}
 else startLive().catch((err) => runMock("Firebase SDK failed to load: " + err.message));
