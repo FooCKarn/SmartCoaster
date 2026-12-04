@@ -86,11 +86,15 @@ bool fbRefresh() {
   return true;
 }
 
+// token ยังใช้ได้อีก > 5 นาที (ไม่ต้องต่อ identitytoolkit/securetoken)
+inline bool fbTokenFresh() {
+  return fbAuth.idToken.length() && (int32_t)(fbAuth.expiresAtMs - millis()) > 5 * 60 * 1000;
+}
+
 // คืน token ที่ยังใช้ได้ ("" = ยังไม่มี) เรียกก่อนทุกคำขอ
 String fbToken() {
   if (!fbAuthEnabled()) return "";
-  bool fresh = fbAuth.idToken.length() && (int32_t)(fbAuth.expiresAtMs - millis()) > 5 * 60 * 1000;
-  if (fresh) return fbAuth.idToken;
+  if (fbTokenFresh()) return fbAuth.idToken;
   if (millis() - fbAuth.lastTryMs < 15000 && fbAuth.lastTryMs) return fbAuth.idToken;  // เพิ่งลองไป รอก่อน
   fbAuth.lastTryMs = millis();
   bool ok = fbAuth.refreshToken.length() ? fbRefresh() : false;

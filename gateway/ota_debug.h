@@ -14,6 +14,7 @@
 //   P10.210.82.5:8000    = ให้บอร์ดลองต่อ TCP ไปหาคอม (ฝั่งคอมรัน: python -m http.server 8000)
 //                          ต่อได้ = บอร์ดต่อเข้าคอมได้ ปัญหาน่าจะอยู่ที่ IDE/espota, ต่อไม่ได้ = คอม/เครือข่ายบล็อก
 #pragma once
+#include <esp_heap_caps.h>
 #include <WiFi.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
@@ -84,10 +85,11 @@ static void otaDbgNoteHandle() {
 
 static void otaDbgPrintStatus(const char *host) {
   wl_status_t ws = WiFi.status();
-  Serial.printf("[OTA-DBG] %s WiFi=%s IP=%s GW=%s RSSI=%d ch=%d heap=%lu (ต่ำสุด %lu) uptime=%lus\n",
+  Serial.printf("[OTA-DBG] %s WiFi=%s IP=%s GW=%s RSSI=%d ch=%d heap=%lu (ต่ำสุด %lu, ก้อนใหญ่สุด %lu) uptime=%lus\n",
                 host, otaDbgWifiText(ws), WiFi.localIP().toString().c_str(),
                 WiFi.gatewayIP().toString().c_str(), (int)WiFi.RSSI(), (int)WiFi.channel(),
                 (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMinFreeHeap(),
+                (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
                 (unsigned long)(millis() / 1000));
   Serial.printf("[OTA-DBG] handle() เรียกแล้ว %lu ครั้ง ห่างสุด %lu ms (ควร < 500) ล้มเหลว %lu ครั้ง error ล่าสุด %d  Update กำลังรัน=%s\n",
                 (unsigned long)otaDbgHandleCount, (unsigned long)otaDbgMaxGapMs,
