@@ -42,6 +42,7 @@ const uint32_t MOCK_SIP_EVERY_MS = 60000;      // จิบอัตโนมั
 #if NODE_OTA
 #include <ArduinoOTA.h>
 #include <ESPmDNS.h>
+#include "ota_debug.h"     // log ช่วยหาสาเหตุ OTA ล้ม (คำสั่ง Serial: o, P<ip>:<port>)
 #endif
 #ifndef OTA_HOSTNAME
 #define OTA_HOSTNAME "smartcoaster-node1"
@@ -169,6 +170,10 @@ void mockHandleSerial() {
     else if (line == "r") { mockWeight = MOCK_FULL_G; Serial.println("[MOCK] refill"); }
     else if (line == "l") { mockLifted = true;  Serial.println("[MOCK] cup lifted"); }
     else if (line == "p") { mockLifted = false; Serial.println("[MOCK] cup placed"); }
+#if NODE_OTA
+    else if (line == "o") { otaDbgPrintStatus(OTA_HOSTNAME); }
+    else if (line.startsWith("P")) { otaDbgProbe(line.substring(1)); }
+#endif
     else if (line.startsWith("w") && line.length() > 1) {
       mockWeight = line.substring(1).toFloat();
       mockLifted = false;
@@ -324,6 +329,7 @@ void otaSetup() {
     disableLoopWDT();
     digitalWrite(STATUS_LED, HIGH);   // ไฟค้างตลอดระหว่างรับ firmware
     Serial.println("[OTA] เริ่มรับ firmware ใหม่ (หยุดส่งข้อมูลชั่วคราว ค่าที่ค้างในคิวหายตอนรีบูต)");
+    otaDbgOnStart();
   });
   ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
     static int lastPct = -1;
@@ -338,6 +344,7 @@ void otaSetup() {
                       e == OTA_RECEIVE_ERROR ? "รับข้อมูลขาด (WiFi ไม่นิ่ง/ไฟตก)" :
                       e == OTA_END_ERROR     ? "ตรวจ firmware ไม่ผ่าน" : "ไม่ทราบสาเหตุ";
     Serial.printf("[OTA] ล้มเหลว: %s (code %d) — ทำงานต่อด้วยโค้ดเดิม\n", why, (int)e);
+    otaDbgOnError((int)e);
     digitalWrite(STATUS_LED, LOW);
     enableLoopWDT();
   });
@@ -358,6 +365,9 @@ void setup() {
   pinMode(STATUS_LED, OUTPUT);
   delay(300);
   debugBoot();
+#if NODE_OTA
+  otaDbgBootInfo("node");   // partition มีที่ให้ OTA ไหม
+#endif
   blink(3, 80, 120);
   pinMode(TRIG, OUTPUT); pinMode(ECHO, INPUT);
 #if MOCK_WEIGHT
@@ -460,10 +470,14 @@ void loop() {
     char c = Serial.read();
     if (c == 'c') { dbg.clear(); Serial.println("ล้างสถิติ debug แล้ว"); }
     if (c == 't') retare("สั่งจาก Serial");
+#if NODE_OTA
+    otaDbgSerialCommand(c, OTA_HOSTNAME);   // o = สถานะ OTA, P<ip>:<port> = ทดสอบต่อเข้าคอม
+#endif
   }
 #endif
   debugSave();
 #if NODE_OTA
+  if (otaReady) { otaDbgNoteHandle(); otaDbgTick(OTA_HOSTNAME); }
   if (otaReady) ArduinoOTA.handle();   // เรียกทุกรอบ loop (บ่อยมาก เพราะ loop ส่วนใหญ่ return ทันที)
 #endif
   static uint32_t last = 0;

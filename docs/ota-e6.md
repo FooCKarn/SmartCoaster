@@ -36,6 +36,26 @@ node ก็มี OTA แล้ว (เปิดตลอดที่บอร�
 - `[OTA] ล้มเหลว: เริ่มไม่ได้` → Partition Scheme ไม่มี OTA กลับไปทำขั้นตอนครั้งแรกใหม่
 - ขึ้น `[OTA] ปิดอยู่` → ยังไม่ได้ใส่ `OTA_PASSWORD` ใน `secrets.h`
 
+## ไล่หาสาเหตุ: "Authenticating... OK" แล้ว "No response from device"
+ข้อความนี้แปลว่า **รหัสผ่านถูกแล้ว** แต่บอร์ดไม่ได้ต่อ TCP กลับมาหาคอม (ขั้นที่บอร์ดต้องดึงไฟล์จากคอม)
+มี log ช่วย (`ota_debug.h` อยู่ทั้งใน gateway/ และ node/) ดูได้ทาง Serial Monitor ผ่าน USB ระหว่างกด Upload แบบ OTA
+
+| Serial ขึ้นว่า | แปลว่า | ทำอะไรต่อ |
+|---|---|---|
+| ไม่มีอะไรขึ้นเลย / บอร์ดรีบูต | บอร์ดค้างหรือล่ม หรือคุยกับบอร์ดผิดตัว | ดู `[OTA-DBG] ... บูตเพราะ:` และ `IP ของ ... ตอนนี้ =` ว่า IP ตรงกับที่เลือกใน Port ไหม |
+| `code 1` (BEGIN) | จองพื้นที่ flash ไม่ได้ | ดูบรรทัด `ช่องถัดไปสำหรับ OTA` ตอนบูต → Partition Scheme |
+| `ขั้น 1-2 ผ่าน` แล้ว `code 2` (CONNECT) | บอร์ดต่อเข้าคอมไม่ได้ = **ฝั่งคอมบล็อก** | antivirus / VPN / Hyper-V, WSL adapter / network เป็น Public → ใช้คำสั่ง `P` ทดสอบ |
+| `code 3` (RECEIVE) | ข้อมูลขาดกลางทาง | RSSI ต่ำ หรือไฟตก วางใกล้มือถือ เสียบ USB |
+
+คำสั่ง Serial (พิมพ์แล้ว Enter):
+- `o` = สถานะ OTA ตอนนี้ (WiFi, IP, RSSI, heap, handle() ห่างสุดกี่ ms)
+- `P<IP คอม>:8000` = ให้บอร์ดลองต่อ TCP ไปหาคอม ก่อนพิมพ์ให้คอมรัน `python -m http.server 8000`
+  (Windows จะถาม firewall ให้ Allow) ต่อได้ = เส้นทางบอร์ด→คอมไม่มีปัญหา, ต่อไม่ได้ = คอมหรือ hotspot บล็อก
+
+ถ้าคอมมีหลาย network adapter (`ipconfig` เห็น VPN, vEthernet, VirtualBox) ปิดตัวที่ไม่ใช้ หรืออัปด้วย espota เอง
+แล้วบังคับ IP ฝั่งคอม: `espota.exe -i <IP บอร์ด> -I <IP คอมใน hotspot> -a <รหัส> -f <ไฟล์.bin> -d -r`
+(`-d` = พิมพ์ log ละเอียด, ไฟล์ .bin ได้จาก Sketch → Export Compiled Binary)
+
 ## หลักฐานสำหรับ final
 อัดคลิปสั้น: แก้ข้อความสักบรรทัด (เช่นเลขเวอร์ชันใน `Gateway ready`) → เลือก network port → Upload
 → Serial (ผ่าน USB อีกเครื่อง หรือดูจาก dashboard ที่ยังได้ข้อมูล) ขึ้น `[OTA] 10% ... 100%` แล้วรีบูตเข้าโค้ดใหม่

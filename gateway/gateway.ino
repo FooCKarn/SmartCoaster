@@ -908,11 +908,14 @@ void handleSerialCommands() {
       Serial.printf("[SIM] node จำลอง %s\n", simNodes ? "เปิด (node 2, 3)" : "ปิด");
     }
     else if (c == 's') { printStatus(); }
+    else otaDbgSerialCommand(c, OTA_HOSTNAME);   // o = สถานะ OTA, P<ip>:<port> = ทดสอบต่อเข้าคอม
   }
 }
 
 void setup() {
   Serial.begin(115200);
+  delay(200);
+  otaDbgBootInfo("gateway");   // บูตเพราะอะไร + partition มีที่ให้ OTA ไหม
   pinMode(LED, OUTPUT);
   pinMode(PIR_PIN, INPUT);
   pinMode(SND_DO, INPUT);
@@ -964,7 +967,7 @@ void setup() {
 
   Serial.printf("Gateway ready  (AI model: %s, VIDEO_MODE=%d)\n", AI_TRAINED_ON, VIDEO_MODE);
   if (VIDEO_MODE) Serial.println("!!! VIDEO_MODE=1 เกณฑ์เวลาสั้นมาก (ไม่ดื่ม 1 นาทีก็ยกธง) ใช้อัดคลิปเท่านั้น อัดเสร็จตั้งเป็น 0 แล้วอัปโหลดใหม่ !!!");
-  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3");
+  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3  o=สถานะ OTA  P<ip>:<port>=ทดสอบบอร์ดต่อเข้าคอม");
   if (SIM_NODES) Serial.printf("[SIM] เปิด node จำลอง %d ตัว (id 2..%d) ข้อมูลติด sim:true\n", SIM_NODES, 1 + SIM_NODES);
 }
 
