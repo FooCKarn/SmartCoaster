@@ -737,7 +737,7 @@ const sumMl = (rows) => Math.round(rows.reduce((s, d) => s + (d.ml || 0), 0));
 
 // ตรวจจับการดื่มจากน้ำหนักที่หายไป (พอร์ตจาก gateway/drink_detect.h ใช้ตัวเลขชุดเดียวกัน)
 //   น้ำหนักนิ่งใหม่ ต่ำกว่าน้ำหนักนิ่งก่อนหน้า >= drinkMinG → ดื่มไป (ก่อน - หลัง) ml  (น้ำ 1 g ≈ 1 ml)
-const DRINK_CFG = { cupMinG: 40, stableG: 5, stableCount: 2, drinkMinG: 15, drinkMaxG: 600, refillMinG: 30, sipMinG: 5 };
+const DRINK_CFG = { cupMinG: 10, stableG: 5, stableCount: 2, drinkMinG: 15, drinkMaxG: 600, refillMinG: 30, sipMinG: 5 };
 
 function detectDrinks(rows, cfg = DRINK_CFG) {
   const out = [], refills = [];
