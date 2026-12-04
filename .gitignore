@@ -12,3 +12,7 @@ build/
 .firebase/
 
 __pycache__/
+
+# T08: ไฟล์ export จาก Firebase (ข้อมูลจริง) และรายงานที่สร้าง
+*export*.json
+metrics*.html

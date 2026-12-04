@@ -41,6 +41,7 @@
 struct LinkStat;
 struct ExtraNode;   // extraFor() คืนพอยน์เตอร์ชนิดนี้ ต้องประกาศไว้ก่อนด้วยเหตุผลเดียวกัน
 void printStatus();
+void printStatusAndLatency();
 
 const int DHT_PIN = 14, PIR_PIN = 27, SND_AO = 35, SND_DO = 32;
 const int SERVO_PIN = 18, STOP_BTN = 33, LED = 2;
@@ -113,7 +114,8 @@ const uint32_t SIM_EVERY_MS    = 5000;  // ส่งค่าจำลองท�
 DHT dht(DHT_PIN, DHT11);
 
 // ---------------- FreeRTOS objects (E1) ----------------
-struct RxItem { NodeMsg m; int rssi; uint8_t mac[6]; bool sim; };   // sim = ข้อมูลจำลองจาก simTask (ไม่ต้องตอบ ACK)
+// sim = ข้อมูลจำลองจาก simTask (ไม่ต้องตอบ ACK)  rxMs = millis() ตอนรับ (T08 latency, 0 = ไม่วัด)
+struct RxItem { NodeMsg m; int rssi; uint8_t mac[6]; bool sim; uint32_t rxMs; };
 QueueHandle_t rxQueue;       // ESP-NOW callback → nodeTask
 QueueHandle_t uploadQueue;   // nodeTask → netTask  (UpItem)
 QueueHandle_t servoQueue;    // ใครก็ได้ → servoTask (มุมล่าสุด, ยาว 1 ใช้ xQueueOverwrite)
@@ -268,6 +270,7 @@ void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   if (it.m.version != MSG_VERSION || it.m.type != MSG_DATA) return;
   it.rssi = info->rx_ctrl ? info->rx_ctrl->rssi : 0;
   memcpy(it.mac, info->src_addr, 6);
+  it.rxMs = millis();
   xQueueSend(rxQueue, &it, 0);           // callback ห้ามรอ เต็มก็ทิ้ง (node จะส่งซ้ำเพราะไม่ได้ ACK)
 }
 
@@ -470,6 +473,7 @@ void handleExtraNode(const RxItem &it, const LinkStat &linkSt) {
 
     float dist = guardDist(m.dist_cm);
     rec["node_id"]   = m.node_id;
+    rec["boot_id"]   = m.boot_id;                  // T08: แยกรอบบูตตอนคำนวณ PDR
     rec["seq"]       = m.seq;
     rec["weight_g"]  = m.weight_g;
     rec["dist_cm"]   = m.dist_cm;
@@ -488,8 +492,10 @@ void handleExtraNode(const RxItem &it, const LinkStat &linkSt) {
     rec["present"]   = dist >= 5 && dist < PRESENCE_CM;
     rec["estop"]     = (bool)estop;
     rec["line_sent"] = false;
+    rec["gw_up_s"]   = millis() / 1000;            // T08: ค่าลดลง = gateway รีบูต
     if (it.sim) rec["sim"] = true;
   }
+  rec["srv_ts"][".sv"] = "timestamp";              // T08: เวลาที่ Firebase บันทึก (latency)
   if (ev == EV_DRINK)  Serial.printf("[NODE %u%s] ดื่ม %.0f ml (วันนี้ %.0f ml)\n", m.node_id, it.sim ? " sim" : "", amount, mlToday);
   if (ev == EV_REFILL) Serial.printf("[NODE %u%s] เติมน้ำ +%.0f g\n", m.node_id, it.sim ? " sim" : "", amount);
   if (!it.sim)
@@ -502,6 +508,8 @@ void handleExtraNode(const RxItem &it, const LinkStat &linkSt) {
   strlcpy(up.path, "readings", sizeof(up.path));
   up.latest = (m.queued == 0 || m.age_ms < 15000);
   up.node = m.node_id;
+  up.rxMs  = it.sim ? 0 : (it.rxMs | 1);           // T08: node จำลองไม่นับใน [LAT]
+  up.ageMs = m.age_ms;
   stampItem(up, rec, m.age_ms, suffix);
   queueUpload(up, rec);
   if (ev == EV_DRINK || ev == EV_REFILL) queueDrinkDoc(m, ev, amount, refBefore, mlToday, it.sim, suffix);
@@ -545,6 +553,7 @@ void nodeTask(void *) {
         Serial.printf("[DRINK] จำน้ำหนักแก้วแรก %.0f g (ดื่มแล้ววางกลับ ลดลง ≥ 15 g จะนับ)\n", S.drink.refWeight());
 
       rec["node_id"]   = m.node_id;
+      rec["boot_id"]   = m.boot_id;                    // T08: แยกรอบบูตของ node ตอนคำนวณ packet delivery rate
       rec["seq"]       = m.seq;
       rec["weight_g"]  = m.weight_g;
       rec["dist_cm"]   = m.dist_cm;
@@ -568,7 +577,10 @@ void nodeTask(void *) {
       rec["present"]   = S.present;
       rec["estop"]     = (bool)estop;
       rec["line_sent"] = S.lineSent;
+      rec["gw_up_s"]   = millis() / 1000;              // T08: gateway เปิดมากี่วินาที (ค่าลดลง = gateway รีบูต)
     }
+    // T08: เวลาที่ Firebase บันทึกจริง (server ใส่เอง) ใช้คู่กับ ts คำนวณ latency node → cloud ใน tools/metrics.py
+    rec["srv_ts"][".sv"] = "timestamp";
     Serial.printf("RX node=%d seq=%lu w=%.1f d=%.1f rssi=%d age=%lums queued=%u\n",
                   m.node_id, (unsigned long)m.seq, m.weight_g, m.dist_cm, it.rssi,
                   (unsigned long)m.age_ms, m.queued);
@@ -580,6 +592,8 @@ void nodeTask(void *) {
     // (เดิมเช็กแค่ queued==0 ถ้า node มีค่าค้างคิวตลอด /latest จะไม่ขยับ → dashboard ขึ้น Offline)
     up.latest = (m.queued == 0 || m.age_ms < 15000);
     up.node = m.node_id;
+    up.rxMs  = it.sim ? 0 : (it.rxMs | 1); // T08: | 1 กันค่า 0 (0 = ไม่วัด)
+    up.ageMs = m.age_ms;
     stampItem(up, rec, m.age_ms, suffix);
     queueUpload(up, rec);
 
@@ -796,7 +810,11 @@ void netTask(void *) {
     if (xQueueReceive(uploadQueue, &it, pdMS_TO_TICKS(500)) == pdTRUE) {
       digitalWrite(LED, HIGH);
       bool ok = false;
-      if (online && storeCount == 0) ok = fbUpload(it);
+      if (online && storeCount == 0) {
+        uint32_t t0 = millis();
+        ok = fbUpload(it);
+        if (ok) latRecord(it, millis() - t0);   // T08: log latency node → gateway → Firebase
+      }
       if (!ok) {
         // เน็ตล่ม / ส่งไม่สำเร็จ / มีของค้างใน flash อยู่แล้ว (ต่อท้ายไว้ รักษาลำดับเวลา)
         if (online && it.latest) fbRequest("PUT", String("/latest/") + String((int)it.node), it.body);   // ให้ dashboard เห็นค่าล่าสุดไว้ก่อน
@@ -877,6 +895,11 @@ void printStatus() {
                     e.mlToday, minsSince(e.lastDrinkMs), e.drink.cupPresent() ? "วางอยู่" : "ไม่อยู่บนแท่น");
 }
 
+void printStatusAndLatency() {
+  printStatus();
+  latPrint();
+}
+
 void handleSerialCommands() {
   while (Serial.available()) {
     const char c = Serial.read();
@@ -907,7 +930,7 @@ void handleSerialCommands() {
       simNodes = simNodes ? 0 : SIM_ON_COUNT;
       Serial.printf("[SIM] node จำลอง %s\n", simNodes ? "เปิด (node 2, 3)" : "ปิด");
     }
-    else if (c == 's') { printStatus(); }
+    else if (c == 's') { printStatusAndLatency(); }
     else otaDbgSerialCommand(c, OTA_HOSTNAME);   // o = สถานะ OTA, P<ip>:<port> = ทดสอบต่อเข้าคอม
   }
 }
@@ -967,7 +990,7 @@ void setup() {
 
   Serial.printf("Gateway ready  (AI model: %s, VIDEO_MODE=%d)\n", AI_TRAINED_ON, VIDEO_MODE);
   if (VIDEO_MODE) Serial.println("!!! VIDEO_MODE=1 เกณฑ์เวลาสั้นมาก (ไม่ดื่ม 1 นาทีก็ยกธง) ใช้อัดคลิปเท่านั้น อัดเสร็จตั้งเป็น 0 แล้วอัปโหลดใหม่ !!!");
-  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3  o=สถานะ OTA  P<ip>:<port>=ทดสอบบอร์ดต่อเข้าคอม");
+  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ+latency  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3  o=สถานะ OTA  P<ip>:<port>=ทดสอบบอร์ดต่อเข้าคอม");
   if (SIM_NODES) Serial.printf("[SIM] เปิด node จำลอง %d ตัว (id 2..%d) ข้อมูลติด sim:true\n", SIM_NODES, 1 + SIM_NODES);
 }
 
