@@ -44,7 +44,7 @@ gateway อ่านสภาพห้อง (อุณหภูมิ/ควา
 │   ├── t10_line/           gateway: ทดสอบ LINE broadcast
 │   └── t12_tls/            gateway: ทดสอบตรวจ certificate (E5)
 ├── ai/                 train.py เทรนโมเดล AI → gateway/ai_model.h
-├── tools/              metrics.py วัด PDR / uptime / latency / ความแม่น (T08) + แบบฟอร์ม CSV
+├── tools/              metrics.py วัด PDR / uptime / latency / ความแม่น (T08) + แบบฟอร์ม CSV, test_plan_report.py (T09)
 ├── common/             รูปแบบข้อความ ESP-NOW และ LINE helper (ต้นฉบับ)
 ├── node/               firmware node (อ่านน้ำหนัก+ระยะ → ESP-NOW)
 ├── gateway/            firmware gateway: FreeRTOS tasks, ตรวจการดื่ม, AI, servo, LINE, Firebase
@@ -92,6 +92,8 @@ PlatformIO ดาวน์โหลด framework และไลบรารี�
 จด MAC ของ gateway จาก `t01_blink` และ CAL_FACTOR จาก `t07_hx711_cal` ลง [docs/calibration.md](docs/calibration.md)
 
 ทดสอบการส่ง LINE จาก gateway: [docs/line_setup.md](docs/line_setup.md)
+
+Test plan และผลทดสอบ (T09: normal / edge / failure 30 กรณี): [docs/test-plan-t09.html](docs/test-plan-t09.html) กรอกผลใน `tests/plan/t09_test_plan.csv` แล้วรัน `python tools/test_plan_report.py`
 
 วัด metrics (T08: PDR, uptime, latency, ความแม่น load cell / การตรวจจับการดื่ม): [docs/metrics-t08.md](docs/metrics-t08.md) ใช้สคริปต์ `tools/metrics.py`
 
