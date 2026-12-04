@@ -4,6 +4,15 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <esp_heap_caps.h>
+
+// TLS 1 session (mbedTLS) ต้องการ RAM ก้อนติดกันใหญ่ ๆ (~16 KB รับ + 4 KB ส่ง + cert chain)
+// heap รวมเหลือเยอะแต่ "ก้อนใหญ่สุด" เล็ก (fragment) ก็ยัง handshake ไม่ได้ → ดู largest ด้วยเสมอ
+inline uint32_t heapLargest() { return (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT); }
+inline void heapLog(const char* tag) {
+  Serial.printf("[HEAP] %s free=%lu largest=%lu min=%lu\n", tag, (unsigned long)ESP.getFreeHeap(),
+                (unsigned long)heapLargest(), (unsigned long)ESP.getMinFreeHeap());
+}
 
 // Send a JSON POST to a LINE Messaging API endpoint and return its HTTP code.
 inline int lineSend(const char* url, const char* token, const String& body,
@@ -29,8 +38,8 @@ inline int lineSend(const char* url, const char* token, const String& body,
     int tlsErr = client.lastError(tls, sizeof(tls));
     Serial.printf("[LINE] ส่งไม่ได้: %s", HTTPClient::errorToString(code).c_str());
     if (tlsErr) Serial.printf("  TLS: %s (%d)", tls, tlsErr);
-    Serial.printf("  heap=%lu  time=%s\n", (unsigned long)ESP.getFreeHeap(),
-                  time(nullptr) > 1700000000 ? "ok" : "ยังไม่ได้ NTP");
+    Serial.printf("  heap=%lu largest=%lu  time=%s\n", (unsigned long)ESP.getFreeHeap(),
+                  (unsigned long)heapLargest(), time(nullptr) > 1700000000 ? "ok" : "ยังไม่ได้ NTP");
   }
   http.end();
   return code;

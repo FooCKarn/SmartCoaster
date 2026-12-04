@@ -49,10 +49,19 @@ void cloudBegin() {
   fbHttp.setTimeout(8000);
 }
 
+// ปิด TLS keep-alive ของ Firebase คืน RAM (~40 KB) ก่อนเปิด TLS ตัวอื่น (LINE / ต่ออายุ token)
+// ESP32 heap ไม่พอให้ TLS 2 session อยู่พร้อมกัน → ถ้าไม่ปิด LINE จะได้ "SSL - Memory allocation failed (-32512)"
+// คำขอ Firebase ครั้งถัดไปจะ handshake ใหม่เอง (ช้าขึ้นแค่ครั้งเดียว ~0.5–1 วิ)
+void cloudReleaseTls() {
+  fbHttp.end();
+  fbClient.stop();
+}
+
 int fbRequest(const char *method, const String &path, const String &body) {
   if (WiFi.status() != WL_CONNECTED) return -1;
   String auth;
   if (fbAuthEnabled()) {
+    if (!fbTokenFresh()) cloudReleaseTls();   // ต่ออายุ/ล็อกอินต้องเปิด TLS อีกตัว → ปิดของ Firebase ก่อน
     String tok = fbToken();
     if (!tok.length()) return -3;          // ล็อกอินไม่ได้ (รหัสผิด / API key ผิด) เก็บลง flash ไว้ก่อน
     auth = "?auth=" + tok;
