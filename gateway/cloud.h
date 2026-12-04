@@ -27,7 +27,9 @@ struct UpItem {
   char path[12];    // "readings" / "drinks" / "refills"
   char key[32];     // key เรียงตามเวลา เช่น 1763456789012-1-42  ("" = ให้ Firebase สร้างเอง)
   bool latest;      // เขียนทับ /latest ด้วย (เฉพาะค่าสด ไม่ใช่ค่าที่ค้างใน flash)
-  char body[600];   // JSON
+  uint32_t rxMs;    // T08: millis() ตอน gateway รับแพ็กเก็ตนี้ (0 = ไม่วัด เช่นรายการที่อ่านกลับจาก flash)
+  uint32_t ageMs;   // T08: node วัดค่านี้มาแล้วกี่ ms ก่อนส่ง (age_ms)
+  char body[700];   // JSON (T08 เพิ่ม boot_id / gw_up_s / srv_ts จึงขยายจาก 600)
 };
 
 // ---------------- HTTPS ----------------
@@ -161,4 +163,40 @@ int storeFlush(int maxItems) {
   if (!LittleFS.exists(QFILE)) storeCount = 0;
   if (sent) Serial.printf("[STORE] ส่งค้างสำเร็จ %d รายการ เหลือ %lu\n", sent, (unsigned long)storeCount);
   return sent;
+}
+
+// ---------------- T08: สถิติ latency node → gateway → Firebase ----------------
+// เก็บเฉพาะค่าสดที่ส่งขึ้นตรง (ไม่นับรายการที่ค้างใน flash ตอนเน็ตล่ม เพราะนั่นคือเวลาเน็ตล่ม ไม่ใช่ latency)
+struct LatStat {
+  uint32_t n = 0;
+  uint64_t sum = 0;
+  uint32_t mn = UINT32_MAX, mx = 0;
+  void add(uint32_t v) { n++; sum += v; if (v < mn) mn = v; if (v > mx) mx = v; }
+  void print(const char *name) const {
+    if (!n) { Serial.printf("  %s: ยังไม่มีข้อมูล\n", name); return; }
+    Serial.printf("  %s: n=%lu  mean=%lu  min=%lu  max=%lu ms\n", name, (unsigned long)n,
+                  (unsigned long)(sum / n), (unsigned long)mn, (unsigned long)mx);
+  }
+};
+LatStat latNodeGw, latGwFb, latHttps, latTotal;   // ใช้จาก netTask เท่านั้น (print อ่านจาก loop ได้ ค่าอาจเหลื่อมนิดหน่อย)
+
+// เรียกหลังส่งรายการสดขึ้น Firebase สำเร็จ  httpsMs = เวลาเฉพาะคำขอ HTTPS
+void latRecord(const UpItem &it, uint32_t httpsMs) {
+  if (!it.rxMs) return;
+  uint32_t gwFb = millis() - it.rxMs;      // รับจาก ESP-NOW → Firebase ตอบ 200 (รวมรอคิว + HTTPS)
+  latNodeGw.add(it.ageMs);
+  latGwFb.add(gwFb);
+  latHttps.add(httpsMs);
+  latTotal.add(it.ageMs + gwFb);
+  Serial.printf("[LAT] node→gw %lu ms | gw→Firebase %lu ms (HTTPS %lu) | รวม %lu ms\n",
+                (unsigned long)it.ageMs, (unsigned long)gwFb, (unsigned long)httpsMs,
+                (unsigned long)(it.ageMs + gwFb));
+}
+
+void latPrint() {
+  Serial.println("[LAT] สรุป latency ตั้งแต่บูต (T08):");
+  latNodeGw.print("node→gateway (age_ms)");
+  latGwFb.print("gateway→Firebase");
+  latHttps.print("เฉพาะ HTTPS (gateway→Firebase)");
+  latTotal.print("node→Firebase รวม");
 }
