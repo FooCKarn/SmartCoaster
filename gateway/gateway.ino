@@ -11,6 +11,8 @@
 //   - LINE ทุกข้อความขึ้นต้นด้วย [โหมดทดสอบ] กันลืมปิดโหมดนี้หลังอัดคลิป
 //   - อุ่นเครื่อง 30 วิ, ป้ายกันกระพือ 15 วิ, ยกแก้วค้างไม่เกิน 30 วิ (แทน 60 วิ / 60 วิ / 3 นาที)
 //   - LINE ได้ 50 ข้อความ/วัน (ซ้อมหลายรอบไม่ติดเพดาน)
+//   - ธงที่ยกแล้วจะลดเฉพาะตอนดื่ม / ยกแก้ววางกลับ / สั่ง n ใน Serial เท่านั้น AI ลดธงเองไม่ได้
+//     (กันธงลงเองก่อนดื่ม: AI ยกธงก่อนครบ 1 นาที แล้วพอ p ลด ≤ 0.62 ก็ลดธงทั้งที่ยังไม่ได้ดื่ม)
 //   - Serial พิมพ์ [CLOUD] OK ทุกครั้งที่ส่งขึ้น Firebase สำเร็จ และ [STATUS] ทุก 30 วิ
 // อัดเสร็จแล้วเปลี่ยนกลับเป็น 0 แล้วอัปโหลดใหม่
 #ifndef VIDEO_MODE
@@ -90,6 +92,8 @@ const float    MAX_NO_DRINK_MIN  = VIDEO_MODE ? 1 : 90;       // นาทีจ
 const uint32_t NODE_STALE_MS     = 60000;   // node เงียบเกินนี้ = ออฟไลน์/แบตหมด → ไม่รู้ว่าดื่มหรือยัง ห้ามยกป้ายใหม่
 const uint32_t CUP_AWAY_GRACE_MS = VIDEO_MODE ? 30000 : 180000;  // ยกแก้วออกไม่เกิน 3 นาที = น่าจะกำลังดื่ม ห้ามยกป้าย
 const uint32_t MIN_DWELL_MS      = VIDEO_MODE ? 15000 : 60000;   // ป้ายต้องค้างอย่างน้อย 1 นาทีก่อน AI จะเปลี่ยนอีก (กันกระพือ) การดื่มไม่ต้องรอ
+// AI ลดธงเองได้ไหม (p ≤ AI_P_DOWN)  ตอนอัดคลิปปิดไว้: ธงยกแล้วต้องดื่มถึงจะลง เรื่องในคลิปจะตรง "ไม่ดื่ม → ธงขึ้น → ดื่ม → ธงลง"
+const bool     AI_CAN_LOWER      = !VIDEO_MODE;
 // ช่วงเวลาเงียบ (ชั่วโมงไทย): ไม่ยกป้าย ไม่ส่ง LINE และลดป้ายลง  ตั้ง START == END เพื่อปิด
 // ตอน VIDEO_MODE (ถ่ายวิดีโอ) จะไม่ใช้ช่วงเวลาเงียบ
 const int      QUIET_START_H     = 22;
@@ -735,7 +739,7 @@ void runAIOnce(bool print) {
       else if (S.aiP >= AI_P_UP)  setSignLocked(true, "AI: เสี่ยงดื่มน้อย");
     } else if (S.signUp) {
       if (S.quiet)                                  setSignLocked(false, "ช่วงเวลาเงียบ");
-      else if (dwellOk && !overdue && S.aiP <= AI_P_DOWN) setSignLocked(false, "AI: ความเสี่ยงลดลง");
+      else if (AI_CAN_LOWER && dwellOk && !overdue && S.aiP <= AI_P_DOWN) setSignLocked(false, "AI: ความเสี่ยงลดลง");
     }
     if (S.signUp != wasUp) printExplainLocked();     // AI เปลี่ยนป้าย → บอกเหตุผลทุกครั้ง
 
