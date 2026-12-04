@@ -1058,8 +1058,19 @@ async function startLive() {
   try {
     ({ firebaseConfig } = await import("./config.js"));
   } catch (e) {
-    runMock("no config.js: copy config.example.js to config.js");
-    return;
+    // ไม่มี config.js (เช่น deploy จาก GitHub Actions เพราะไฟล์ถูก gitignore):
+    // Firebase Hosting ให้ config ของโปรเจกต์ที่ /__/firebase/init.json อัตโนมัติ
+    try {
+      const res = await fetch("/__/firebase/init.json", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      firebaseConfig = await res.json();
+      if (!firebaseConfig.databaseURL && firebaseConfig.projectId) {
+        firebaseConfig.databaseURL = `https://${firebaseConfig.projectId}-default-rtdb.asia-southeast1.firebasedatabase.app`;
+      }
+    } catch (e2) {
+      runMock("no config.js: copy config.example.js to config.js");
+      return;
+    }
   }
 
   const [{ initializeApp }, fdb, fauth] = await Promise.all([
