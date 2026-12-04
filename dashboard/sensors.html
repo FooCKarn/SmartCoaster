@@ -6,7 +6,7 @@
   <title>Smart Coaster · Node & Gateway Telemetry</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
@@ -64,13 +64,57 @@
     </div>
   </div>
 
-  <form id="login" class="card login-card" hidden>
-    <strong>Sign in</strong>
-    <span class="login-note">The database rules require a login (E5)</span>
-    <input id="email" type="email" placeholder="Email" autocomplete="username" required>
-    <input id="pass" type="password" placeholder="Password" autocomplete="current-password" required>
-    <button type="submit">Sign in</button>
-  </form>
+  <div id="login" class="login-screen" role="dialog" aria-modal="true" aria-labelledby="loginTitle" hidden>
+    <form id="loginForm" class="login-panel" novalidate>
+      <div class="login-art" aria-hidden="true">
+        <svg viewBox="0 0 120 96">
+          <defs>
+            <clipPath id="loginCupClip"><path d="M40 14h40l-5 58a6 6 0 0 1-6 5.5H51a6 6 0 0 1-6-5.5z"/></clipPath>
+          </defs>
+          <ellipse class="la-coaster" cx="60" cy="84" rx="44" ry="7"/>
+          <g clip-path="url(#loginCupClip)">
+            <path class="la-water" d="M20 46c10-5 20 5 30 0s20-5 30 0 20 5 30 0V100H20z"/>
+          </g>
+          <path class="la-cup" d="M40 14h40l-5 58a6 6 0 0 1-6 5.5H51a6 6 0 0 1-6-5.5z"/>
+          <circle class="la-led" cx="99" cy="84" r="2.6"/>
+        </svg>
+      </div>
+
+      <h2 class="login-title" id="loginTitle">เข้าสู่ระบบ Smart Coaster</h2>
+      <p class="login-sub">ลงชื่อเข้าใช้เพื่อดูข้อมูลการดื่มน้ำของคุณ</p>
+
+      <label class="login-field">
+        <span class="login-label">อีเมล</span>
+        <span class="login-input">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M4.5 7.5l7.5 5.5 7.5-5.5"/></svg>
+          <input id="email" type="email" inputmode="email" placeholder="you@example.com" autocomplete="username" required>
+        </span>
+      </label>
+
+      <label class="login-field">
+        <span class="login-label">รหัสผ่าน</span>
+        <span class="login-input">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
+          <input id="pass" type="password" placeholder="••••••••" autocomplete="current-password" required>
+          <button type="button" class="login-eye" id="passToggle" aria-label="แสดงรหัสผ่าน" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>
+          </button>
+        </span>
+      </label>
+
+      <p class="login-error" id="loginError" role="alert" hidden></p>
+
+      <button type="submit" class="login-submit" id="loginBtn">
+        <span class="login-spinner" aria-hidden="true"></span>
+        <span class="login-btn-text">เข้าสู่ระบบ</span>
+      </button>
+
+      <p class="login-foot">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 8-7 9.5-4.1-1.5-7-5.2-7-9.5V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        ข้อมูลถูกป้องกันด้วย Firebase Authentication
+      </p>
+    </form>
+  </div>
 
   <!-- Top Section: Load Cell chart (NODE) + sensor cards grouped by board -->
   <section class="sensor-layout">
