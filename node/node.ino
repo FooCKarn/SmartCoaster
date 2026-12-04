@@ -113,6 +113,9 @@ uint32_t seq = 0;
 uint32_t ackedCount = 0, retryCount = 0, droppedCount = 0, macFailCount = 0;
 volatile uint32_t lastAckSeq = 0;
 volatile bool ackReceived = false;
+// T08: เวลาไป-กลับ node → gateway → ACK (ms) วัดเฉพาะครั้งที่ได้ ACK  ใช้ดู latency ช่วง ESP-NOW
+uint32_t rttLast = 0, rttMin = UINT32_MAX, rttMax = 0, rttN = 0;
+uint64_t rttSum = 0;
 // ===============================
 
 #if !MOCK_WEIGHT
@@ -445,7 +448,13 @@ bool sendHeadAndWaitAck() {
   if (esp_now_send(GATEWAY_MAC, (uint8_t *)&p.msg, sizeof(NodeMsg)) != ESP_OK) return false;
   uint32_t t0 = millis();
   while (millis() - t0 < ACK_TIMEOUT_MS) {
-    if (ackReceived && lastAckSeq == p.msg.seq) return true;
+    if (ackReceived && lastAckSeq == p.msg.seq) {
+      rttLast = millis() - t0;             // T08: รอ ACK นานเท่าไร
+      rttN++; rttSum += rttLast;
+      if (rttLast < rttMin) rttMin = rttLast;
+      if (rttLast > rttMax) rttMax = rttLast;
+      return true;
+    }
     delay(2);
   }
   return false;
@@ -507,4 +516,8 @@ void loop() {
   Serial.printf("%sseq=%lu  w=%.1f g  d=%.1f cm  | acked=%lu resent=%lu queued=%d dropped=%lu macFail=%lu\n",
                 MOCK_WEIGHT ? "[MOCK] " : "", msg.seq, msg.weight_g, msg.dist_cm,
                 ackedCount, retryCount, qCount, droppedCount, macFailCount);
+  // T08: RTT ESP-NOW (ส่ง → ได้ ACK) ล่าสุด และ mean/min/max ตั้งแต่บูต
+  if (rttN) Serial.printf("[RTT] last=%lu ms  mean=%lu  min=%lu  max=%lu ms  (n=%lu)\n",
+                          (unsigned long)rttLast, (unsigned long)(rttSum / rttN),
+                          (unsigned long)rttMin, (unsigned long)rttMax, (unsigned long)rttN);
 }
