@@ -19,6 +19,7 @@ inline int lineSend(const char* url, const char* token, const String& body,
                     String* resp = nullptr) {
   if (WiFi.status() != WL_CONNECTED) { Serial.println("[LINE] ส่งไม่ได้: WiFi ไม่ได้ต่อ"); return -1; }
   WiFiClientSecure client;
+  client.setHandshakeTimeout(15);   // 5 ธ.ค.: ไม่ให้ TLS ค้างนาน (netTask watchdog)
 #ifdef SC_ROOT_CA
   client.setCACert(SC_ROOT_CA);   // E5: ตรวจ cert (gateway/root_ca.h)
 #else
@@ -75,6 +76,7 @@ inline int lineConsumption(const char* token) {
   if (WiFi.status() != WL_CONNECTED) return -1;
 
   WiFiClientSecure client;
+  client.setHandshakeTimeout(15);   // 5 ธ.ค.: ไม่ให้ TLS ค้างนาน (netTask watchdog)
 #ifdef SC_ROOT_CA
   client.setCACert(SC_ROOT_CA);
 #else
