@@ -9,6 +9,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <stdarg.h>
 #include "secrets.h"
 #include "root_ca.h"
 
@@ -28,7 +29,40 @@ struct FbAuth {
   String idToken, refreshToken, uid;
   uint32_t expiresAtMs = 0;
   uint32_t lastTryMs = 0;
+  uint32_t backoffMs = 15000;   // #48: รอก่อนลองล็อกอินใหม่ (รอบนี้)
+  uint32_t nextWaitMs = 15000;  // ถ้าพลาดอีก รอเท่านี้ เพิ่มทีละเท่า 15 วิ → 30 → 60 … สูงสุด 10 นาที
+  uint32_t fails = 0;           // ล็อกอิน/ต่ออายุพลาดกี่ครั้งตั้งแต่บูต
 } fbAuth;
+
+const uint32_t AUTH_BACKOFF_MIN_MS   = 15000;
+const uint32_t AUTH_BACKOFF_MAX_MS   = 10UL * 60 * 1000;
+const uint32_t AUTH_QUOTA_WAIT_MS    = 10UL * 60 * 1000;   // Firebase บอกว่าขอถี่เกิน → รออย่างน้อย 10 นาที
+
+// error ล่าสุดของการส่งขึ้น cloud (เก็บแบบ char[] เพราะ nodeTask อ่านไปใส่ใน readings ข้าม task)
+char     gwLastErr[48] = "";
+volatile uint32_t gwLastErrMs = 0;
+void gwSetErr(const char *fmt, ...) {
+  char tmp[sizeof(gwLastErr)] = {0};   // ศูนย์ทั้งก้อน → nodeTask อ่านระหว่างคัดลอกก็ยังมีตัวจบ string
+  va_list ap; va_start(ap, fmt); vsnprintf(tmp, sizeof(tmp), fmt, ap); va_end(ap);
+  memcpy(gwLastErr, tmp, sizeof(tmp));
+  gwLastErrMs = millis();
+}
+
+void authFailed(int code, const char *msg) {
+  fbAuth.fails++;
+  bool quota = strstr(msg, "QUOTA_EXCEEDED") || strstr(msg, "TOO_MANY_ATTEMPTS");
+  uint32_t wait = fbAuth.nextWaitMs;
+  if (quota && wait < AUTH_QUOTA_WAIT_MS) wait = AUTH_QUOTA_WAIT_MS;
+  fbAuth.backoffMs  = wait;                                 // รอบนี้รอเท่านี้ (นับจาก lastTryMs)
+  fbAuth.nextWaitMs = min(wait * 2, AUTH_BACKOFF_MAX_MS);   // พลาดอีก → รอนานขึ้นเท่าตัว
+  Serial.printf("[AUTH] พลาด %d %s → รอ %lu วิ ก่อนลองใหม่%s\n", code, msg, (unsigned long)(wait / 1000),
+                quota ? " (Firebase บอกว่าขอถี่เกิน)" : "");
+  gwSetErr("auth %d %s", code, msg);
+}
+
+void authOk() {
+  fbAuth.backoffMs = fbAuth.nextWaitMs = AUTH_BACKOFF_MIN_MS;
+}
 
 void secureClient(WiFiClientSecure &c) {
 #ifdef SC_ROOT_CA
@@ -63,6 +97,7 @@ bool fbSignIn() {
                       "application/json", body, res);
   if (code != 200) {
     Serial.printf("[AUTH] sign-in FAILED %d %s\n", code, (const char *)(res["error"]["message"] | ""));
+    authFailed(code, res["error"]["message"] | "");
     return false;
   }
   fbAuth.idToken      = res["idToken"].as<String>();
@@ -78,7 +113,13 @@ bool fbRefresh() {
   int code = authPost(String("https://securetoken.googleapis.com/v1/token?key=") + FB_API_KEY,
                       "application/x-www-form-urlencoded",
                       "grant_type=refresh_token&refresh_token=" + fbAuth.refreshToken, res);
-  if (code != 200) { Serial.printf("[AUTH] refresh FAILED %d\n", code); return false; }
+  if (code != 200) {
+    Serial.printf("[AUTH] refresh FAILED %d %s\n", code, (const char *)(res["error"]["message"] | ""));
+    const char *m = res["error"]["message"] | "";
+    // refresh token เสีย/หมดอายุ → ทิ้งไป รอบหน้าใช้รหัสผ่าน (ตามเวลารอ backoff)
+    if (strstr(m, "TOKEN_EXPIRED") || strstr(m, "INVALID_REFRESH_TOKEN") || strstr(m, "USER_")) fbAuth.refreshToken = "";
+    return false;
+  }
   fbAuth.idToken      = res["id_token"].as<String>();
   fbAuth.refreshToken = res["refresh_token"].as<String>();
   fbAuth.expiresAtMs  = millis() + (uint32_t)(res["expires_in"].as<String>().toInt()) * 1000UL;
@@ -95,16 +136,18 @@ inline bool fbTokenFresh() {
 String fbToken() {
   if (!fbAuthEnabled()) return "";
   if (fbTokenFresh()) return fbAuth.idToken;
-  if (millis() - fbAuth.lastTryMs < 15000 && fbAuth.lastTryMs) return fbAuth.idToken;  // เพิ่งลองไป รอก่อน
+  // #48: เพิ่งลองไป รอก่อน (backoff) ไม่งั้นยิง identitytoolkit รัวจนโดน QUOTA_EXCEEDED
+  if (fbAuth.lastTryMs && millis() - fbAuth.lastTryMs < fbAuth.backoffMs) return fbAuth.idToken;
   fbAuth.lastTryMs = millis();
   bool ok = fbAuth.refreshToken.length() ? fbRefresh() : false;
-  if (!ok) ok = fbSignIn();
+  if (!ok) ok = fbSignIn();       // พลาดแล้ว fbSignIn เรียก authFailed() ตั้งเวลารอให้แล้ว
+  if (ok) authOk();
   return ok ? fbAuth.idToken : "";
 }
 
 // RTDB ตอบ 401 → token เสีย ล้างแล้วล็อกอินใหม่รอบหน้า
+// #48: ไม่ล้าง lastTryMs แล้ว (เดิมล้าง = ล็อกอินใหม่ทันทีทุกครั้งที่โดน 401 → ยิงรัวจนโดน QUOTA_EXCEEDED)
 void fbTokenRejected() {
   fbAuth.idToken = "";
   fbAuth.refreshToken = "";
-  fbAuth.lastTryMs = 0;
 }
