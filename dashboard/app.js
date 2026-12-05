@@ -2,6 +2,16 @@ const $ = (id) => document.getElementById(id);
 const currentPage = document.body.dataset.page; // "dashboard" หรือ "sensors"
 const GOAL_ML = 2000;
 const SOUND_MAX_P2P = 500; // Scale reference สำหรับคำนวณ % เสียงของ KY-038
+const SOUND_QUIET_P2P = 100; // < 100 p2p = ห้องเงียบ
+const SOUND_LOUD_P2P = 300;  // > 300 p2p = เสียงดัง/คุยอยู่ (พักแจ้งเตือน)
+
+// ระดับเสียงจาก sound_p2p — ใช้ร่วมกันทั้งหน้า Sensors และหน้า Hydration ให้ตรงกัน
+function soundLevel(p2p) {
+  const v = typeof p2p === "number" && !Number.isNaN(p2p) ? p2p : 0;
+  if (v > SOUND_LOUD_P2P) return "loud";
+  if (v < SOUND_QUIET_P2P) return "quiet";
+  return "normal";
+}
 const OFFLINE_TIMEOUT_MS = 30 * 1000; // เกิน 30 วินาทีโดยไม่มีข้อมูลใหม่ = Offline
 
 let lastTelemetryTs = null;
@@ -579,19 +589,22 @@ function renderDashboardPage(v) {
   $("aiSubText").textContent = `Room temperature ${Math.round(v.room_t)}°C · Humidity ${Math.round(v.room_rh)}%`;
 
   const atDesk = v.dist_cm > 0 && v.dist_cm < 100;
-  const isNoisy = (v.sound_p2p ?? 0) > 300;
+  const sndLevel = soundLevel(v.sound_p2p);
+  const sndP2pText = `${v.sound_p2p ?? 0} p2p`;
   if (!atDesk) {
     setStatusRow("deskIconBox", "deskDot", "red");
     $("deskStatusText").textContent = "Away from desk (alerts disabled)";
     $("deskSubText").textContent = "No ultrasonic presence detected";
-  } else if (isNoisy) {
+  } else if (sndLevel === "loud") {
     setStatusRow("deskIconBox", "deskDot", "yellow");
     $("deskStatusText").textContent = "At desk · In conversation (alerts paused)";
-    $("deskSubText").textContent = `Distance ${Math.round(v.dist_cm)} cm · Room is noisy (${v.sound_p2p} p2p)`;
+    $("deskSubText").textContent = `Distance ${Math.round(v.dist_cm)} cm · Room is noisy (${sndP2pText})`;
   } else {
     setStatusRow("deskIconBox", "deskDot", "green");
     $("deskStatusText").textContent = "At desk (alerts enabled)";
-    $("deskSubText").textContent = `Distance ${Math.round(v.dist_cm)} cm · Room is quiet`;
+    $("deskSubText").textContent = sndLevel === "quiet"
+      ? `Distance ${Math.round(v.dist_cm)} cm · Room is quiet (${sndP2pText})`
+      : `Distance ${Math.round(v.dist_cm)} cm · Normal sound (${sndP2pText})`;
   }
 
   const alertState = v.alert_state || (v.servo_up ? "servo_up" : "idle");
@@ -684,10 +697,11 @@ function renderSensorsPage(v, historyRows = []) {
   const sndP2p = v.sound_p2p ?? 0;
   const sndPct = Math.min(100, Math.max(0, Math.round((sndP2p / SOUND_MAX_P2P) * 100)));
   $("sndBar").style.width = `${sndPct}%`;
-  $("sndBar").classList.toggle("is-loud", sndP2p > 300);
+  const sndLvl = soundLevel(sndP2p);
+  $("sndBar").classList.toggle("is-loud", sndLvl === "loud");
   $("sndState").textContent =
-    sndP2p > 300 ? "Loud sound / conversation (alerts paused)"
-    : sndP2p < 100 ? "Quiet room (alerts enabled)"
+    sndLvl === "loud" ? "Loud sound / conversation (alerts paused)"
+    : sndLvl === "quiet" ? "Quiet room (alerts enabled)"
     : "Normal sound (alerts enabled)";
   const rhPct = Math.min(100, Math.max(0, Math.round(v.room_rh ?? 0)));
   $("rhBar").style.width = `${rhPct}%`;
