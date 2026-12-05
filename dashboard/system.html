@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart Coaster · System log</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Thai:wght@400;500;600&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+  <style>
+    /* หน้าเฝ้าระบบตอนรันยาว (5 ธ.ค.): อ่าน /status/gw, /status/node<id>, /logs ที่ gateway เขียน */
+    .sys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 0.9rem; margin: 10px 0 0; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; color: var(--ink); font-family: "IBM Plex Mono", monospace; word-break: break-word; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 0.82rem; font-weight: 600; }
+    .pill.ok   { background: var(--green-soft); color: var(--green-ink); }
+    .pill.warn { background: var(--amber-soft); color: var(--amber-ink); }
+    .pill.bad  { background: var(--red-soft);   color: var(--red-ink); }
+    .pill.idle { background: var(--gray-soft);  color: var(--muted); }
+    .log-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 0.88rem; color: var(--muted); }
+    .log-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; margin-top: 10px; }
+    .log-table th { text-align: left; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); padding: 6px 8px; }
+    .log-table td { border-bottom: 1px solid var(--line-soft); padding: 6px 8px; vertical-align: top; }
+    .log-table td.t { white-space: nowrap; font-family: "IBM Plex Mono", monospace; color: var(--text); }
+    .log-table tr.W td.l { color: var(--amber-ink); font-weight: 600; }
+    .log-table tr.E td.l { color: var(--red-ink); font-weight: 600; }
+    .log-table tr.E { background: var(--red-soft); }
+    .muted { color: var(--muted); }
+    #sysMsg { margin: 0 0 12px; }
+  </style>
+</head>
+<body data-page="system">
+
+<header class="topbar">
+  <div class="brand-group">
+    <div class="brand-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M12 2.5s6.5 6.6 6.5 11.4a6.5 6.5 0 0 1-13 0C5.5 9.100 12 2.500 12 2.500z"/></svg>
+    </div>
+    <div>
+      <div class="brand-title">Smart Coaster</div>
+      <div class="brand-sub">System log · ดูสุขภาพ gateway / node ตอนรันบน powerbank</div>
+    </div>
+  </div>
+  <div class="controls">
+    <nav class="nav-tabs" aria-label="Main menu">
+      <a href="./index.html" class="nav-btn">Hydration</a>
+      <a href="./sensors.html" class="nav-btn">Sensors &amp; System</a>
+      <a href="./system.html" class="nav-btn active" aria-current="page">System log</a>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+  <p id="sysMsg" class="muted">กำลังเชื่อม Firebase...</p>
+
+  <section class="sys-grid">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Gateway</h2>
+          <p class="card-desc">/status/gw อัปเดตทุก 1 นาที · เงียบเกิน 3 นาที = ดับ / ค้าง / เน็ตหลุด</p>
+        </div>
+        <span class="pill idle" id="gwPill">ยังไม่มีข้อมูล</span>
+      </div>
+      <dl class="kv" id="gwKv"></dl>
+    </div>
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Node (แท่นรองแก้ว)</h2>
+          <p class="card-desc">/status/node&lt;id&gt; ทุก 5 นาที + ข้อมูลล่าสุดที่ gateway เห็น</p>
+        </div>
+        <span class="pill idle" id="nodePill">ยังไม่มีข้อมูล</span>
+      </div>
+      <dl class="kv" id="nodeKv"></dl>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Log</h2>
+        <p class="card-desc">/logs ล่าสุด 300 รายการ (ใหม่สุดอยู่บน) · ตอนเน็ตล่ม log เก็บลง flash แล้วขึ้นมาทีหลัง</p>
+      </div>
+    </div>
+    <div class="log-tools">
+      <label><input type="checkbox" id="onlyWarn"> แสดงเฉพาะ W / E</label>
+      <span id="logCount"></span>
+    </div>
+    <table class="log-table">
+      <thead><tr><th>เวลา</th><th>ระดับ</th><th>ข้อความ</th><th>uptime</th></tr></thead>
+      <tbody id="logBody"></tbody>
+    </table>
+  </section>
+</main>
+
+<script type="module">
+const FB_SDK = "https://www.gstatic.com/firebasejs/10.12.2";
+const $ = (id) => document.getElementById(id);
+const GW_STALE_S = 180;      // /status/gw ทุก 60 วิ → เกิน 3 นาที = มีปัญหา
+const NODE_STALE_S = 120;    // node ส่งทุก 5 วิ → gateway ไม่เห็นเกิน 2 นาที = มีปัญหา
+let offsetMs = 0, gw = null, nodes = {}, logs = [];
+
+const now = () => Date.now() + offsetMs;
+const fmtTime = (ts) => {
+  if (!ts) return "–";
+  const d = new Date(Number(ts));
+  return d.toLocaleString("th-TH", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+};
+const fmtDur = (s) => {
+  s = Math.max(0, Math.round(Number(s) || 0));
+  if (s < 60) return s + " วิ";
+  if (s < 3600) return Math.floor(s / 60) + " นาที";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h + " ชม. " + m + " นาที";
+};
+const kb = (b) => (b == null ? "–" : (Number(b) / 1024).toFixed(1) + " KB");
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function setPill(el, cls, text) { el.className = "pill " + cls; el.textContent = text; }
+function kv(el, rows) {
+  el.innerHTML = rows.filter(Boolean).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+}
+
+function renderGw() {
+  if (!gw) return;
+  const age = (now() - Number(gw.ts)) / 1000;
+  if (age > GW_STALE_S) setPill($("gwPill"), "bad", "เงียบ " + fmtDur(age));
+  else if ((gw.healthy_s || 0) > 300 || (gw.q_drop || 0) > 0) setPill($("gwPill"), "warn", "ออนไลน์ แต่มีปัญหา");
+  else setPill($("gwPill"), "ok", "ออนไลน์");
+  const nodeAges = Object.entries(gw.nodes || {}).map(([k, n]) => `${k}: ${fmtDur(n.age_s)} ก่อน (rssi ${n.rssi}, queued ${n.queued})`).join(" · ");
+  kv($("gwKv"), [
+    ["อัปเดตล่าสุด", fmtTime(gw.ts) + " (" + fmtDur(age) + " ก่อน)"],
+    ["เปิดมา", fmtDur(gw.up_s)],
+    ["บูตเพราะ", gw.boot || "–"],
+    ["รีสตาร์ตตัวเองรวม", gw.heals ?? 0],
+    ["Firebase", `ok ${gw.fb_ok} / fail ${gw.fb_fail} · ส่งได้ปกติล่าสุด ${fmtDur(gw.healthy_s)} ก่อน`],
+    ["คิว flash", `${gw.q_rows} แถว · ใช้ ${gw.fs_kb} KB · เก็บ 1 ใน ${gw.q_every} · ทิ้ง ${gw.q_drop} · thin ${gw.q_thin} · แถวเสีย ${gw.q_bad}`],
+    ["Heap", `free ${kb(gw.heap)} · ก้อนใหญ่สุด ${kb(gw.largest)} · ต่ำสุด ${kb(gw.heap_min)}`],
+    ["Wi-Fi", `rssi ${gw.rssi} dBm · ช่อง ${gw.ch}`],
+    ["เวลา NTP", gw.time_ok ? "ได้แล้ว" : "ยังไม่ได้"],
+    ["รับจาก node", `rx ${gw.rx} · dup ${gw.dup} · upDrop ${gw.up_drop}`],
+    ["node ที่เห็น", nodeAges || "ยังไม่เห็น"],
+    gw.err ? ["error ล่าสุด", `${gw.err} (${fmtDur(gw.err_age_s)} ก่อนอัปเดต)`] : null,
+    ["ป้าย / วันนี้", `${gw.sign_up ? "ยก" : "ลง"} · ${Math.round(gw.ml_today || 0)} ml`],
+    ["firmware", gw.fw || "–"],
+  ]);
+}
+
+function renderNode() {
+  const ids = Object.keys(nodes).sort();
+  if (!ids.length && !gw) return;
+  const id = ids[0] || "node1";
+  const n = nodes[id] || {};
+  const seen = gw && gw.nodes ? gw.nodes["n" + id.replace("node", "")] : null;
+  const gwFresh = gw && (now() - Number(gw.ts)) / 1000 <= GW_STALE_S;
+  if (seen && gwFresh) {
+    if (seen.age_s > NODE_STALE_S) setPill($("nodePill"), "bad", "เงียบ " + fmtDur(seen.age_s));
+    else setPill($("nodePill"), "ok", "ส่งปกติ");
+  } else if (!gwFresh && gw) setPill($("nodePill"), "idle", "ไม่รู้ (gateway เงียบ)");
+  kv($("nodeKv"), [
+    ["node", id],
+    seen ? ["gateway เห็นล่าสุด", `${fmtDur(seen.age_s)} ก่อน · seq ${seen.seq} · rssi ${seen.rssi} · queued ${seen.queued}`] : null,
+    n.ts ? ["diag ล่าสุด", fmtTime(n.ts)] : ["diag", "ยังไม่มี (node รุ่นเก่า หรือยังไม่ถึง 20 วิหลังบูต)"],
+    n.ts ? ["บูตครั้งนี้เพราะ", `${n.reset}${n.self_rst ? " (รีบูตเองเพราะไม่ได้ ACK)" : ""} · เปิดมา ${fmtDur(n.up_s)}`] : null,
+    n.ts ? ["รอบก่อน", `รันได้ ${fmtDur(n.prev_up_s)} · ถึงขั้น ${n.prev_stage}`] : null,
+    n.ts ? ["สะสม", `บูต ${n.boots} · brownout ${n.brownouts} · watchdog ${n.wdts} · panic ${n.panics} · รีบูตเพราะไม่ได้ ACK ${n.noack_rsts}`] : null,
+    n.ts ? ["ส่ง", `acked ${n.acked} · ส่งซ้ำ ${n.retried} · ทิ้ง ${n.dropped} · macFail ${n.mac_fail} · รอบไม่ได้ ACK ${n.noack_rounds}`] : null,
+    n.ts ? ["ACK ล่าสุด", fmtDur(n.since_ack_s) + " ก่อน diag"] : null,
+    n.ts ? ["วิทยุ", `ช่อง ${n.ch} · Wi-Fi ${n.wifi ? "ต่ออยู่" : "ไม่ต่อ"} · rssi ที่ gateway ${n.rssi_at_gw}`] : null,
+    n.ts ? ["heap", kb(n.heap)] : null,
+  ]);
+}
+
+function renderLogs() {
+  const only = $("onlyWarn").checked;
+  const rows = logs.filter((r) => !only || r.lvl === "W" || r.lvl === "E");
+  $("logCount").textContent = `${rows.length} รายการ`;
+  $("logBody").innerHTML = rows.map((r) =>
+    `<tr class="${esc(r.lvl)}"><td class="t">${fmtTime(r.ts)}${r.ts_unsync ? " *" : ""}</td><td class="l">${esc(r.lvl)}</td>` +
+    `<td>${esc(r.msg)}</td><td class="t muted">${fmtDur(r.up_s)}</td></tr>`).join("") ||
+    `<tr><td colspan="4" class="muted">ยังไม่มี log (ต้องแฟลช gateway เวอร์ชัน 5 ธ.ค. ขึ้นไป)</td></tr>`;
+}
+$("onlyWarn").addEventListener("change", renderLogs);
+setInterval(() => { renderGw(); renderNode(); }, 5000);
+
+async function start() {
+  let firebaseConfig;
+  try {
+    ({ firebaseConfig } = await import("./config.js"));
+  } catch (e) {
+    try {
+      const res = await fetch("/__/firebase/init.json", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      firebaseConfig = await res.json();
+      if (!firebaseConfig.databaseURL && firebaseConfig.projectId)
+        firebaseConfig.databaseURL = `https://${firebaseConfig.projectId}-default-rtdb.asia-southeast1.firebasedatabase.app`;
+    } catch (e2) {
+      $("sysMsg").textContent = "ไม่มี config.js (คัดลอก config.example.js เป็น config.js)";
+      return;
+    }
+  }
+  const [{ initializeApp }, fdb, fauth] = await Promise.all([
+    import(`${FB_SDK}/firebase-app.js`),
+    import(`${FB_SDK}/firebase-database.js`),
+    import(`${FB_SDK}/firebase-auth.js`),
+  ]);
+  const { getDatabase, ref, onValue, query, orderByKey, limitToLast } = fdb;
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+  const auth = fauth.getAuth(app);
+  onValue(ref(db, ".info/serverTimeOffset"), (s) => { offsetMs = Number(s.val()) || 0; });
+
+  let unsubs = [];
+  const onErr = (err) => {
+    $("sysMsg").innerHTML = String(err.code || err.message).toLowerCase().includes("permission")
+      ? 'ต้องล็อกอินก่อน: เปิด <a href="./index.html">หน้า Hydration</a> แล้วล็อกอิน จากนั้นกลับมาหน้านี้'
+      : "Firebase error: " + esc(err.message);
+  };
+  fauth.onAuthStateChanged(auth, (user) => {
+    unsubs.forEach((u) => u());
+    unsubs = [];
+    $("sysMsg").textContent = user ? "เชื่อมแล้ว (" + user.email + ") · หน้านี้อัปเดตเอง" : "เชื่อมแล้ว (ไม่ได้ล็อกอิน)";
+    unsubs.push(onValue(ref(db, "status"), (s) => {
+      const v = s.val() || {};
+      gw = v.gw || null;
+      nodes = {};
+      for (const [k, val] of Object.entries(v)) if (k.startsWith("node")) nodes[k] = val;
+      renderGw(); renderNode();
+    }, onErr));
+    unsubs.push(onValue(query(ref(db, "logs"), orderByKey(), limitToLast(300)), (s) => {
+      const rows = [];
+      s.forEach((c) => { rows.push(c.val()); });
+      rows.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+      logs = rows;
+      renderLogs();
+    }, onErr));
+  });
+}
+start();
+</script>
+</body>
+</html>

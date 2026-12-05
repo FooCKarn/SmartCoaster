@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include "secrets.h"
 #include "root_ca.h"
+#include "health.h"         // gwLog: error ขึ้น /logs ด้วย
 
 #ifndef FB_API_KEY
 #define FB_API_KEY  ""
@@ -46,6 +47,14 @@ void gwSetErr(const char *fmt, ...) {
   va_list ap; va_start(ap, fmt); vsnprintf(tmp, sizeof(tmp), fmt, ap); va_end(ap);
   memcpy(gwLastErr, tmp, sizeof(tmp));
   gwLastErrMs = millis();
+  // 5 ธ.ค.: ส่งขึ้น /logs ด้วย แต่ข้อความเดิมซ้ำไม่เกิน 1 ครั้ง/10 นาที (RTDB พลาดได้ทุก 5 วิ ตอนเน็ตแย่)
+  static char lastLogged[sizeof(gwLastErr)] = "";
+  static uint32_t lastLoggedMs = 0;
+  if (strcmp(tmp, lastLogged) != 0 || millis() - lastLoggedMs > 10UL * 60 * 1000) {
+    memcpy(lastLogged, tmp, sizeof(tmp));
+    lastLoggedMs = millis();
+    gwLog('W', "cloud error: %s", tmp);
+  }
 }
 
 void authFailed(int code, const char *msg) {
@@ -65,6 +74,7 @@ void authOk() {
 }
 
 void secureClient(WiFiClientSecure &c) {
+  c.setHandshakeTimeout(15);   // 5 ธ.ค.: TLS handshake ค้างได้ไม่เกิน 15 วิ (ค่าเดิม 120 วิ ทำ netTask นิ่งนาน)
 #ifdef SC_ROOT_CA
   c.setCACert(SC_ROOT_CA);
 #else

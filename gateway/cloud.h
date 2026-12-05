@@ -8,7 +8,7 @@
 #include <sys/time.h>
 #include "secrets.h"
 #include "root_ca.h"
-#include "firebase_auth.h"
+#include "firebase_auth.h"   // (include health.h ให้แล้ว: gwLog, gwBootNonce)
 
 #ifndef DB_AUTH
 #define DB_AUTH ""        // แบบเก่า (database secret) ไม่แนะนำ ใช้ FB_EMAIL/FB_PASSWORD แทน
@@ -89,18 +89,45 @@ int fbRequest(const char *method, const String &path, const String &body) {
   return code;
 }
 
-// อัปโหลด 1 รายการ: ถ้ามี key ใช้ PATCH ครั้งเดียวเขียนทั้ง /readings/<key> และ /latest/<node>
-bool fbUpload(const UpItem &it) {
-  if (it.key[0]) {
-    String b = String("{\"") + it.path + "/" + it.key + "\":" + it.body;
-    if (it.latest) b += String(",\"latest/") + String((int)it.node) + "\":" + it.body;
-    b += "}";
-    return fbRequest("PATCH", "/", b) == 200;
+// 5 ธ.ค. (NTP fallback): แถวที่สร้างตอนยังไม่ได้เวลาจริงจาก NTP มี key = "u<boot nonce hex>-<millis>-<suffix>"
+// และ ts = เวลาฝั่ง server  ตอนส่งขึ้น:
+//   - ได้เวลาแล้ว + บูตเดียวกัน → คำนวณเวลาจริงย้อนหลังจาก millis (ถูกต้องแม้ค้างใน flash หลายชั่วโมง)
+//   - ยังไม่ได้เวลา / คนละบูต    → ให้ Firebase สร้าง key + ใส่ ts เอง และติด ts_unsync:true ไว้ให้รู้ว่าเวลาไม่แม่น
+const char *TS_SV = "\"ts\":{\".sv\":\"timestamp\"}";
+void fixUnsynced(String &key, String &body) {
+  if (!key.length() || key[0] != 'u') return;
+  unsigned nonce = 0;
+  unsigned long ms = 0;
+  int used = 0;
+  if (sscanf(key.c_str(), "u%x-%lu-%n", &nonce, &ms, &used) != 2 || used == 0) { key = ""; return; }
+  String rest = key.substring(used);
+  if (timeValid() && nonce == gwBootNonce) {
+    char ts[24];
+    snprintf(ts, sizeof(ts), "%llu", (unsigned long long)(epochMs() - (uint32_t)(millis() - (uint32_t)ms)));
+    key = String(ts) + "-" + rest;
+    body.replace(TS_SV, String("\"ts\":") + ts);
+  } else {
+    key = "";
+    body.replace(TS_SV, String(TS_SV) + ",\"ts_unsync\":true");
   }
-  int code = fbRequest("POST", String("/") + it.path, it.body);
-  if (code == 200 && it.latest) fbRequest("PUT", String("/latest/") + String((int)it.node), it.body);
-  return code == 200;
 }
+
+// อัปโหลด 1 รายการ: ถ้ามี key ใช้ PATCH ครั้งเดียวเขียนทั้ง /readings/<key> และ /latest/<node>
+// คืน HTTP code (200 = สำเร็จ, ติดลบ = เน็ต/ล็อกอิน)
+int fbUploadCode(const UpItem &it) {
+  String key = it.key, body = it.body;
+  fixUnsynced(key, body);
+  if (key.length()) {
+    String b = String("{\"") + it.path + "/" + key + "\":" + body;
+    if (it.latest) b += String(",\"latest/") + String((int)it.node) + "\":" + body;
+    b += "}";
+    return fbRequest("PATCH", "/", b);
+  }
+  int code = fbRequest("POST", String("/") + it.path, body);
+  if (code == 200 && it.latest) fbRequest("PUT", String("/latest/") + String((int)it.node), body);
+  return code;
+}
+bool fbUpload(const UpItem &it) { return fbUploadCode(it) == 200; }
 
 // ---------------- คิวบน flash (LittleFS) ----------------
 // ไฟล์ /queue.txt  บรรทัดละรายการ: path<TAB>key<TAB>json
@@ -120,7 +147,8 @@ const char *QTMP  = "/queue.tmp";       // ไฟล์ชั่วคราว�
 size_t   qMax = 300 * 1024;             // ตั้งใหม่ตอน storeBegin ตามขนาด LittleFS
 const uint32_t THIN_MID = 6, THIN_HIGH = 60;
 bool fsOk = false;
-uint32_t storeCount = 0, storeDropped = 0, storeThinned = 0;
+uint32_t storeCount = 0, storeDropped = 0, storeThinned = 0, storePoison = 0;
+uint32_t storeThinLevel = 1;            // 1 / THIN_MID / THIN_HIGH ตอนนี้เก็บห่างระดับไหน (log ตอนเปลี่ยน)
 uint32_t qPos = 0;                      // ส่งไปแล้วถึง byte ไหนของ queue.txt
 uint32_t thinCounter = 0;
 
@@ -156,6 +184,7 @@ void storeBegin() {
   Serial.printf("[STORE] LittleFS พร้อม (%u/%u KB) คิวสูงสุด %u KB  ค้างใน flash %lu รายการ\n",
                 (unsigned)(LittleFS.usedBytes() / 1024), (unsigned)(LittleFS.totalBytes() / 1024),
                 (unsigned)(qMax / 1024), (unsigned long)storeCount);
+  if (storeCount) gwLog('I', "flash queue ค้างจากรอบก่อน %lu แถว", (unsigned long)storeCount);
 }
 
 bool storeAppend(const UpItem &it) {
@@ -168,10 +197,18 @@ bool storeAppend(const UpItem &it) {
   if (pending > qMax || freeB < 32 * 1024) {               // เต็มจริง ๆ → ทิ้งค่าใหม่
     f.close();
     storeDropped++;
+    static LogLimiter lim;
+    if (lim.allow(30UL * 60 * 1000))
+      gwLog('E', "flash queue FULL (%u KB ค้าง) ทิ้งค่าใหม่ dropped=%lu", (unsigned)(pending / 1024), (unsigned long)storeDropped);
     return false;
   }
   if (strcmp(it.path, "readings") == 0) {                  // ใกล้เต็ม → เก็บห่างขึ้น (ดื่ม/เติมน้ำเก็บทุกครั้ง)
     uint32_t every = pending > qMax * 85 / 100 ? THIN_HIGH : pending > qMax * 60 / 100 ? THIN_MID : 1;
+    if (every != storeThinLevel) {
+      storeThinLevel = every;
+      gwLog('W', "flash queue %u%% (%u KB) → เก็บ readings 1 ใน %lu", (unsigned)(pending * 100 / qMax),
+            (unsigned)(pending / 1024), (unsigned long)every);
+    }
     if (every > 1 && (thinCounter++ % every) != 0) { f.close(); storeThinned++; return true; }
   }
   f.print(String(it.path) + "\t" + it.key + "\t" + it.body + "\n");
@@ -200,7 +237,18 @@ int storeFlush(int maxItems) {
     strlcpy(it.key,  line.substring(t1 + 1, t2).c_str(), sizeof(it.key));
     strlcpy(it.body, line.substring(t2 + 1).c_str(), sizeof(it.body));
     it.latest = false;
-    if (!fbUpload(it)) break;              // ยังส่งไม่ได้ รอบหน้าค่อยต่อจากตรงนี้
+    int code = fbUploadCode(it);
+    if (code != 200) {
+      // 5 ธ.ค.: แถวเสีย (เช่น JSON ขาดเพราะยาวเกิน) Firebase ตอบ 400 ทุกครั้ง → ถ้า break เฉย ๆ คิวจะค้างที่แถวนี้ตลอดไป
+      // และของสดก็ต่อท้าย flash ไปเรื่อย ๆ ไม่ได้ขึ้น cloud เลย → ข้ามแถวนี้ (401/403/429 = ปัญหาสิทธิ์/โควตา ไม่ใช่แถวเสีย)
+      if (code >= 400 && code < 500 && code != 401 && code != 403 && code != 429) {
+        storePoison++;
+        gwLog('W', "flash row %s ถูกปฏิเสธ %d → ข้าม (รวม %lu แถว)", it.path, code, (unsigned long)storePoison);
+        qPos = after; used++;
+        continue;
+      }
+      break;                               // ยังส่งไม่ได้ รอบหน้าค่อยต่อจากตรงนี้
+    }
     sent++; used++;
     qPos = after;
   }
@@ -213,6 +261,8 @@ int storeFlush(int maxItems) {
     qPos = 0;
     storeCount = 0;
     thinCounter = 0;
+    if (storeThinLevel != 1) storeThinLevel = 1;
+    gwLog('I', "flash queue ส่งหมดแล้ว");
   } else if (used) {
     qPosSave();
   }
