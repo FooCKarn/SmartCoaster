@@ -30,6 +30,7 @@
 #include "msg.h"
 #include "secrets.h"
 #include "root_ca.h"        // ต้องมาก่อน line_push.h / cloud.h (E5)
+#include "health.h"         // 5 ธ.ค.: log ออนไลน์ /logs + /status, RTC tail, netTask watchdog
 #include "line_push.h"
 #include "cloud.h"
 #include "drink_detect.h"
@@ -101,6 +102,18 @@ const int      QUIET_END_H       = 7;
 const uint32_t SENSE_EVERY_MS = 5000;   // อ่าน DHT11 / เสียง ทุก 5 วินาที
 const uint32_t RETRY_AGE_MS = 200;
 
+// ===== 5 ธ.ค.: กันล่มตอนรันยาวบน powerbank (ไม่มีคอมเสียบ) =====
+const uint32_t STATUS_EVERY_MS   = 60000;              // เขียน /status/gw ทุก 1 นาที (dashboard: system.html)
+const uint32_t NET_STUCK_MS      = 3UL * 60 * 1000;    // netTask ไม่ขยับเกินนี้ = ค้าง → รีสตาร์ต
+const uint32_t HEAP_LOW_B        = 24 * 1024;          // heap ว่างรวมต่ำกว่านี้ ...
+const uint32_t HEAP_LOW_MS       = 5UL * 60 * 1000;    // ... ติดกันนานเท่านี้ = รั่ว/แตก → รีสตาร์ต
+const uint32_t HEAP_WARN_B       = 40 * 1024;          // ต่ำกว่านี้ log เตือน (ไม่เกิน 1 ครั้ง/ชม.)
+const uint32_t NTP_RETRY_MS      = 5UL * 60 * 1000;    // ยังไม่ได้เวลา → เริ่ม SNTP ใหม่ทุก 5 นาที
+const uint32_t NODE_SILENT_LOG_MS = 2UL * 60 * 1000;   // node เงียบเกินนี้ → log เตือน
+// node เงียบเกินนี้ → ส่ง LINE 1 ครั้งต่อเหตุการณ์ (แบต/powerbank ของแท่นอาจดับ)  0 = ไม่ส่ง
+const float    NODE_SILENT_LINE_MIN = VIDEO_MODE ? 0 : 10;
+const int      NODE_LINE_MAX_PER_DAY = 3;
+
 // ===== หลาย node (Scalability) =====
 // node 1 (PRIMARY_NODE_ID) = coaster จริงที่ต่อเซอร์โว/AI/LINE กับ gateway ตัวนี้
 // node อื่น (จริงหรือจำลอง) แยกสถานะการดื่มต่อ node แล้วอัปขึ้น /latest/<node_id> + /readings /drinks /refills ที่มี node_id
@@ -121,6 +134,8 @@ DHT dht(DHT_PIN, DHT11);
 // sim = ข้อมูลจำลองจาก simTask (ไม่ต้องตอบ ACK)  rxMs = millis() ตอนรับ (T08 latency, 0 = ไม่วัด)
 struct RxItem { NodeMsg m; int rssi; uint8_t mac[6]; bool sim; uint32_t rxMs; };
 QueueHandle_t rxQueue;       // ESP-NOW callback → nodeTask
+struct DiagItem { NodeDiag d; int rssi; };
+QueueHandle_t diagQueue;     // ESP-NOW callback → netTask (5 ธ.ค.: สุขภาพ node → /status/node<id> + /logs)
 QueueHandle_t uploadQueue;   // nodeTask → netTask  (UpItem)
 QueueHandle_t servoQueue;    // ใครก็ได้ → servoTask (มุมล่าสุด, ยาว 1 ใช้ xQueueOverwrite)
 QueueHandle_t lineQueue;     // aiTask / Serial → netTask (ข้อความ LINE)
@@ -267,6 +282,14 @@ void servoTask(void *) {
 
 // ---------------- ESP-NOW ----------------
 void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+  if (len == sizeof(NodeDiag)) {         // 5 ธ.ค.: แพ็กเก็ตสุขภาพ node (ทุก 5 นาที) ไม่ต้อง ACK
+    DiagItem di;
+    memcpy(&di.d, data, sizeof(NodeDiag));
+    if (di.d.version != MSG_VERSION || di.d.type != MSG_DIAG) return;
+    di.rssi = info->rx_ctrl ? info->rx_ctrl->rssi : 0;
+    xQueueSend(diagQueue, &di, 0);
+    return;
+  }
   if (len != sizeof(NodeMsg)) return;
   RxItem it;
   it.sim = false;
@@ -324,6 +347,59 @@ LinkStat &linkStatFor(const NodeMsg &m) {
   return l;
 }
 
+// ---------------- 5 ธ.ค.: เฝ้า node จริงว่ายังส่งมาไหม (ล็อกด้วย stateMutex) ----------------
+struct NodeSeen {
+  bool used = false;
+  uint8_t id = 0;
+  uint16_t boot = 0;
+  uint32_t lastRxMs = 0;        // ได้แพ็กเก็ตล่าสุด (รวมค่าซ้ำ) = node ยังมีชีวิต
+  uint32_t lastSeq = 0;
+  int rssi = 0;
+  uint8_t queued = 0;
+  bool silentLogged = false, silentLined = false;
+  bool haveDiag = false;
+  NodeDiag diag = {};
+  uint32_t diagRxMs = 0;
+  int diagRssi = 0;
+};
+NodeSeen nodeSeen[4];
+NodeSeen *nodeSeenFor(uint8_t id);   // ประกาศเอง กัน Arduino IDE สร้าง prototype ก่อน struct
+
+NodeSeen *nodeSeenFor(uint8_t id) {  // เรียกตอนถือ Lock
+  for (auto &n : nodeSeen) if (n.used && n.id == id) return &n;
+  for (auto &n : nodeSeen) if (!n.used) { n = NodeSeen(); n.used = true; n.id = id; return &n; }
+  return nullptr;
+}
+
+// เรียกจาก nodeTask ทุกแพ็กเก็ตจาก node จริง
+void nodeSeenUpdate(const RxItem &it) {
+  if (it.sim) return;
+  uint32_t silentMs = 0;
+  bool wasSilent = false, newBoot = false, first = false;
+  uint16_t oldBoot = 0;
+  {
+    Lock l;
+    NodeSeen *n = nodeSeenFor(it.m.node_id);
+    if (!n) return;
+    first = n->lastRxMs == 0;
+    wasSilent = n->silentLogged;
+    silentMs = millis() - n->lastRxMs;
+    newBoot = !first && n->boot != it.m.boot_id;
+    oldBoot = n->boot;
+    n->boot = it.m.boot_id;
+    n->lastRxMs = millis();
+    n->lastSeq = it.m.seq;
+    n->rssi = it.rssi;
+    n->queued = it.m.queued;
+    n->silentLogged = n->silentLined = false;
+  }
+  if (first) gwLog('I', "node%u เริ่มส่ง (boot_id %u, rssi %d)", it.m.node_id, it.m.boot_id, it.rssi);
+  if (wasSilent) gwLog('I', "node%u กลับมาแล้ว หลังเงียบ %lu นาที (queued %u)", it.m.node_id,
+                       (unsigned long)(silentMs / 60000), it.m.queued);
+  if (newBoot) gwLog('W', "node%u บูตใหม่ (boot_id %u → %u) ดูสาเหตุใน /status/node%u", it.m.node_id, oldBoot,
+                     it.m.boot_id, it.m.node_id);
+}
+
 // ---------------- การดื่ม ----------------
 float mlLastHourLocked() {
   float sum = 0;
@@ -342,8 +418,9 @@ void stampItem(UpItem &it, JsonDocument &doc, uint32_t sampleAgeMs, const char *
     doc["ts"] = serialized(String(ts));
     snprintf(it.key, sizeof(it.key), "%s-%s", ts, suffix);
   } else {
-    doc["ts"][".sv"] = "timestamp";      // ยังไม่ได้เวลา NTP ให้ Firebase ใส่เวลาเอง
-    it.key[0] = 0;
+    // ยังไม่ได้เวลา NTP: จำ millis ตอนวัดไว้ใน key แล้วค่อยแปลงเป็นเวลาจริงตอนส่ง (fixUnsynced ใน cloud.h)
+    doc["ts"][".sv"] = "timestamp";
+    snprintf(it.key, sizeof(it.key), "u%04x-%lu-%s", gwBootNonce, (unsigned long)(millis() - sampleAgeMs), suffix);
   }
   if (VIDEO_MODE) doc["demo"] = true;
 }
@@ -388,6 +465,10 @@ void gwDiagInit() {
   snprintf(gwBootNote, sizeof(gwBootNote), "%s%s%s", resetShort(esp_reset_reason()),
            heal.length() ? " " : "", heal.c_str());
   Serial.printf("[DIAG] boot=%s  รีสตาร์ตตัวเองไปแล้ว %lu ครั้ง\n", gwBootNote, (unsigned long)gwHeals);
+  rtcTailReport(6);            // บรรทัดท้าย ๆ ก่อนรีเซ็ตรอบก่อน (ถ้าไม่ใช่ไฟดับ) → /logs
+  gwLog(esp_reset_reason() == ESP_RST_POWERON || esp_reset_reason() == ESP_RST_SW ? 'I' : 'W',
+        "gateway boot: %s | fw %s | heap %lu | รีสตาร์ตตัวเองรวม %lu", gwBootNote, GW_FW_TAG,
+        (unsigned long)ESP.getFreeHeap(), (unsigned long)gwHeals);
 }
 
 void addGwDiag(JsonDocument &rec) {
@@ -396,25 +477,31 @@ void addGwDiag(JsonDocument &rec) {
   if (errAt && millis() - errAt < 5UL * 60 * 1000 && gwLastErr[0]) rec["gw_err"] = String(gwLastErr);
 }
 
+// รีสตาร์ตแบบมีบันทึก: เหตุผลเข้า NVS (บูตรอบหน้าขึ้นใน gw_rst + /logs) และ RTC tail
+void healRestart(const char *note) {
+  Preferences d;
+  d.begin("gwdiag", false);
+  d.putString("heal", note);
+  d.putUInt("heals", d.getUInt("heals", 0) + 1);
+  d.end();
+  rtcTailAdd(note);
+  Serial.printf("[HEAL] รีสตาร์ต gateway: %s\n", note);
+  delay(300);
+  ESP.restart();
+}
+
 void selfHeal(bool online) {
   static uint32_t lastReconnectMs = 0;
   uint32_t bad = millis() - netHealthyMs;
   if (bad >= HEAL_RESTART_MS) {
-    char note[48];
+    char note[60];
     snprintf(note, sizeof(note), "heal %s %s", online ? "wifi-ok" : "wifi-down", gwLastErr);
-    Preferences d;
-    d.begin("gwdiag", false);
-    d.putString("heal", note);
-    d.putUInt("heals", d.getUInt("heals", 0) + 1);
-    d.end();
-    Serial.printf("[HEAL] ส่ง Firebase ไม่ได้มา %lu นาที → รีสตาร์ต gateway (%s)\n", (unsigned long)(bad / 60000), note);
-    delay(300);
-    ESP.restart();
+    healRestart(note);
   }
   if (bad >= HEAL_RECONNECT_MS && millis() - lastReconnectMs >= HEAL_RECONNECT_MS) {
     lastReconnectMs = millis();
-    Serial.printf("[HEAL] ส่ง Firebase ไม่ได้มา %lu นาที (error ล่าสุด: %s) → ต่อ Wi-Fi ใหม่\n",
-                  (unsigned long)(bad / 60000), gwLastErr[0] ? gwLastErr : "-");
+    gwLog('W', "heal: ส่ง Firebase ไม่ได้ %lu นาที (%s) → ต่อ Wi-Fi ใหม่",
+          (unsigned long)(bad / 60000), gwLastErr[0] ? gwLastErr : "-");
     cloudReleaseTls();
     WiFi.disconnect();
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -594,6 +681,7 @@ void nodeTask(void *) {
   for (;;) {
     if (xQueueReceive(rxQueue, &it, portMAX_DELAY) != pdTRUE) continue;
     sendAck(it);                          // E4: ตอบรับก่อน แม้จะเป็นค่าซ้ำ
+    nodeSeenUpdate(it);                   // 5 ธ.ค.: node ยังมีชีวิต / บูตใหม่ / กลับมาหลังเงียบ
     const NodeMsg &m = it.m;
     bool firstDup = false;
     if (isDuplicate(m, &firstDup)) {
@@ -871,16 +959,233 @@ void aiTask(void *) {
 // ทุกการเชื่อมต่อ HTTPS (Firebase, Auth, LINE) อยู่ใน task นี้ task เดียว → ไม่มี TLS 2 ตัวเปิดซ้อนกัน
 volatile bool lineQuotaReq = false;   // Serial 'q' → netTask เช็คโควตา LINE
 
+// ---------------- 5 ธ.ค.: งานดูแลระบบใน netTask (log / status / NTP / node เงียบ) ----------------
+uint32_t logSeq = 0;
+
+// ส่ง log ที่ค้างในคิวขึ้น /logs (เน็ตล่ม/มีของค้าง → ต่อท้ายคิว flash ไม่หาย)
+void drainLogs(bool online) {
+  LogItem li;
+  for (int i = 0; i < 4 && xQueueReceive(logQueue, &li, 0) == pdTRUE; i++) {
+    UpItem up = {};
+    JsonDocument doc;
+    char lvl[2] = {li.lvl, 0};
+    doc["lvl"]  = lvl;
+    doc["msg"]  = li.msg;
+    doc["up_s"] = li.ms / 1000;
+    doc["boot"] = gwBootNonce;
+    char suffix[16];
+    snprintf(suffix, sizeof(suffix), "g%lu", (unsigned long)++logSeq);
+    strlcpy(up.path, "logs", sizeof(up.path));
+    stampItem(up, doc, millis() - li.ms, suffix);
+    if (measureJson(doc) >= sizeof(up.body)) continue;
+    serializeJson(doc, up.body, sizeof(up.body));
+    bool ok = online && storeCount == 0 && fbUpload(up);
+    if (!ok) storeAppend(up);
+  }
+}
+
+// Wi-Fi หลุด/กลับ/เปลี่ยนช่อง + NTP ลองใหม่จนได้เวลา
+void watchWifiAndTime(bool online) {
+  static bool first = true, wasOnline = false;
+  static uint32_t downSince = 0;
+  static int lastCh = -1;
+  if (first || online != wasOnline) {
+    if (online) {
+      int ch = WiFi.channel();
+      gwLog('I', "Wi-Fi ต่อแล้ว rssi %d ch %d%s%lu", WiFi.RSSI(), ch, downSince ? " หลุดไป(วิ) " : " หลังบูต(วิ) ",
+            (unsigned long)((millis() - downSince) / 1000));
+      if (lastCh > 0 && ch != lastCh)
+        gwLog('E', "ช่อง Wi-Fi เปลี่ยน %d → %d node ที่ไม่ได้ต่อ Wi-Fi จะส่งไม่ถึง (node รีบูตหาช่องเองใน 10 นาที)", lastCh, ch);
+      lastCh = ch;
+    } else if (!first) {
+      downSince = millis();
+      gwLog('W', "Wi-Fi หลุด (ข้อมูลเก็บลง flash ระหว่างนี้)");
+    }
+    wasOnline = online;
+    first = false;
+  }
+
+  static bool timeOk = false, warned = false;
+  static uint32_t lastTry = 0;
+  if (!timeOk && timeValid()) {
+    timeOk = true;
+    gwLog('I', "NTP ได้เวลาแล้ว หลังบูต %lu วิ", (unsigned long)(millis() / 1000));
+  }
+  if (!timeOk && online && millis() > NTP_RETRY_MS && millis() - lastTry > NTP_RETRY_MS) {
+    lastTry = millis();
+    configTzTime("ICT-7", "pool.ntp.org", "time.google.com", "time.cloudflare.com");   // เริ่ม SNTP ใหม่
+    if (!warned) {
+      warned = true;
+      gwLog('W', "ยังไม่ได้เวลา NTP หลังบูต %lu นาที → ลองใหม่ทุก 5 นาที (แถวที่เก็บไว้จะแก้เวลาให้ตอนส่ง)",
+            (unsigned long)(millis() / 60000));
+    }
+  }
+}
+
+// node ส่งแพ็กเก็ตสุขภาพมา → /status/node<id> + log ตอนเห็นบูตใหม่
+void drainDiag(bool online) {
+  DiagItem di;
+  while (xQueueReceive(diagQueue, &di, 0) == pdTRUE) {
+    const NodeDiag &d = di.d;
+    bool newBoot;
+    {
+      Lock l;
+      NodeSeen *n = nodeSeenFor(d.node_id);
+      if (!n) continue;
+      newBoot = !n->haveDiag || n->diag.boot_id != d.boot_id;
+      n->haveDiag = true;
+      n->diag = d;
+      n->diagRxMs = millis();
+      n->diagRssi = di.rssi;
+    }
+    const char *why = resetShort((esp_reset_reason_t)d.reset_reason);
+    if (newBoot)
+      gwLog(d.reset_reason == ESP_RST_POWERON ? 'I' : 'W',
+            "node%u diag: บูตเพราะ %s%s รอบก่อนรัน %lu วิ | บูต %lu brown %u wdt %u panic %u",
+            d.node_id, why, d.self_rst ? " (รีบูตเองเพราะไม่ได้ ACK)" : "", (unsigned long)d.prev_up_s,
+            (unsigned long)d.boots, d.brownouts, d.wdts, d.panics);
+    if (!online) continue;
+    JsonDocument doc;
+    doc["ts"][".sv"]   = "timestamp";
+    doc["boot_id"]     = d.boot_id;
+    doc["up_s"]        = d.up_s;
+    doc["reset"]       = why;
+    doc["self_rst"]    = d.self_rst;
+    doc["prev_up_s"]   = d.prev_up_s;
+    doc["prev_stage"]  = d.prev_stage;
+    doc["boots"]       = d.boots;
+    doc["brownouts"]   = d.brownouts;
+    doc["wdts"]        = d.wdts;
+    doc["panics"]      = d.panics;
+    doc["noack_rsts"]  = d.noack_rsts;
+    doc["acked"]       = d.acked;
+    doc["retried"]     = d.retried;
+    doc["dropped"]     = d.dropped;
+    doc["mac_fail"]    = d.mac_fail;
+    doc["noack_rounds"] = d.noack_rounds;
+    doc["queued"]      = d.queued;
+    doc["ch"]          = d.channel;
+    doc["wifi"]        = d.wifi_ok;
+    doc["heap"]        = d.heap;
+    doc["rssi_at_gw"]  = di.rssi;
+    doc["since_ack_s"] = d.since_ack_s;
+    String body;
+    serializeJson(doc, body);
+    uint32_t h = netHealthyMs;
+    netBeat("diag");
+    fbRequest("PUT", String("/status/node") + String((int)d.node_id), body);
+    netHealthyMs = h;                        // status ขึ้นได้ ไม่ได้แปลว่าข้อมูลขึ้นได้ (ไม่ให้บัง selfHeal)
+  }
+}
+
+// node จริงเงียบ → log (2 นาที) และ LINE 1 ครั้งต่อเหตุการณ์ (10 นาที, ไม่เกิน 3 ครั้ง/วัน)
+void checkNodesSilent() {
+  static int lineCount = 0;
+  static uint32_t lineWindowMs = 0;
+  static bool noneWarned = false;
+  if (!noneWarned && millis() > NODE_SILENT_LOG_MS) {
+    bool any = false;
+    { Lock l; for (auto &n : nodeSeen) if (n.used && n.lastRxMs) any = true; }
+    noneWarned = true;
+    if (!any) gwLog('W', "บูตมา 2 นาทียังไม่ได้รับข้อมูลจาก node เลย (node ดับ? MAC/ช่อง Wi-Fi ไม่ตรง?)");
+  }
+  for (auto &n : nodeSeen) {
+    uint8_t id;
+    uint32_t silent;
+    bool doLog = false, doLine = false;
+    {
+      Lock l;
+      if (!n.used || !n.lastRxMs) continue;
+      id = n.id;
+      silent = millis() - n.lastRxMs;
+      if (silent > NODE_SILENT_LOG_MS && !n.silentLogged) { n.silentLogged = true; doLog = true; }
+      if (NODE_SILENT_LINE_MIN > 0 && silent > minToMs(NODE_SILENT_LINE_MIN) && !n.silentLined) { n.silentLined = true; doLine = true; }
+    }
+    if (doLog) gwLog('W', "node%u เงียบ %lu วิ (แบต/powerbank ดับ? ไกลไป? ช่อง Wi-Fi เปลี่ยน?)", id, (unsigned long)(silent / 1000));
+    if (doLine) {
+      if (millis() - lineWindowMs > 24UL * 3600 * 1000) { lineWindowMs = millis(); lineCount = 0; }
+      if (lineCount >= NODE_LINE_MAX_PER_DAY) { gwLog('W', "node%u เงียบ แต่ LINE แจ้งเตือน node ครบ %d ครั้ง/วันแล้ว", id, NODE_LINE_MAX_PER_DAY); continue; }
+      lineCount++;
+      LineMsg lm = {};
+      snprintf(lm.text, sizeof(lm.text),
+               "⚠️ SmartCoaster: แท่นรองแก้ว (node %u) ไม่ส่งข้อมูลมา %lu นาทีแล้ว อาจแบต/powerbank ดับ หรืออยู่ไกล gateway เกินไป",
+               id, (unsigned long)(silent / 60000));
+      if (xQueueSend(lineQueue, &lm, 0) == pdTRUE) gwLog('W', "node%u เงียบ %lu นาที → ส่ง LINE เตือน", id, (unsigned long)(silent / 60000));
+    }
+  }
+}
+
+// /status/gw ทุก 1 นาที: dashboard (system.html) ดูได้ว่า gateway ยังอยู่ไหม และสุขภาพเป็นยังไง
+void pushStatus(bool online) {
+  static uint32_t last = 0;
+  if (!online || (last && millis() - last < STATUS_EVERY_MS)) return;
+  last = millis() | 1;
+  JsonDocument doc;
+  doc["ts"][".sv"]  = "timestamp";
+  doc["fw"]         = GW_FW_TAG;
+  doc["up_s"]       = millis() / 1000;
+  doc["boot"]       = gwBootNote;
+  doc["heals"]      = gwHeals;
+  doc["heap"]       = ESP.getFreeHeap();
+  doc["heap_min"]   = ESP.getMinFreeHeap();
+  doc["largest"]    = heapLargest();
+  doc["rssi"]       = WiFi.RSSI();
+  doc["ch"]         = WiFi.channel();
+  doc["fb_ok"]      = fbOk;
+  doc["fb_fail"]    = fbFail;
+  doc["auth_fails"] = fbAuth.fails;
+  doc["healthy_s"]  = (millis() - netHealthyMs) / 1000;
+  doc["time_ok"]    = timeValid();
+  doc["q_rows"]     = storeCount;
+  doc["q_drop"]     = storeDropped;
+  doc["q_thin"]     = storeThinned;
+  doc["q_bad"]      = storePoison;
+  doc["q_every"]    = storeThinLevel;
+  doc["fs_kb"]      = fsOk ? (int)(LittleFS.usedBytes() / 1024) : -1;
+  doc["log_drop"]   = logDropped;
+  if (gwLastErr[0]) {
+    doc["err"]       = String(gwLastErr);
+    doc["err_age_s"] = (millis() - gwLastErrMs) / 1000;
+  }
+  {
+    Lock l;
+    doc["rx"]       = S.rxCount;
+    doc["dup"]      = S.dupCount;
+    doc["up_drop"]  = S.uploadDrop;
+    doc["sign_up"]  = S.signUp;
+    doc["ml_today"] = S.mlToday;
+    JsonObject nodes = doc["nodes"].to<JsonObject>();
+    for (auto &n : nodeSeen) {
+      if (!n.used) continue;
+      JsonObject o = nodes[String("n") + String((int)n.id)].to<JsonObject>();   // "n1" (key เป็นเลขล้วน Firebase จะแปลงเป็น array)
+      o["age_s"]   = (millis() - n.lastRxMs) / 1000;
+      o["seq"]     = n.lastSeq;
+      o["rssi"]    = n.rssi;
+      o["queued"]  = n.queued;
+      o["boot_id"] = n.boot;
+    }
+  }
+  String body;
+  serializeJson(doc, body);
+  uint32_t h = netHealthyMs;
+  netBeat("status");
+  fbRequest("PUT", "/status/gw", body);
+  netHealthyMs = h;
+}
+
 void netTask(void *) {
+  netBeat("begin");
   cloudBegin();
   storeBegin();
   netHealthyMs = millis();
   uint32_t lastWifiTry = 0;
   for (;;) {
+    netBeat("loop");
     if (otaActive) { vTaskDelay(pdMS_TO_TICKS(200)); netHealthyMs = millis(); continue; }   // E6: พัก HTTPS ระหว่างอัป firmware
     bool online = WiFi.status() == WL_CONNECTED;
     if (online && storeCount == 0) netHealthyMs = millis();   // ออนไลน์และไม่มีของค้าง = ปกติ
     selfHeal(online);
+    watchWifiAndTime(online);
     if (!online && millis() - lastWifiTry > 10000) {      // Robustness: ต่อใหม่ทุก 10 วิ
       lastWifiTry = millis();
       Serial.println("[NET] WiFi lost, reconnecting");
@@ -889,6 +1194,7 @@ void netTask(void *) {
 
     UpItem it;
     if (xQueueReceive(uploadQueue, &it, pdMS_TO_TICKS(500)) == pdTRUE) {
+      netBeat("upload");
       digitalWrite(LED, HIGH);
       bool ok = false;
       if (online && storeCount == 0) {
@@ -903,10 +1209,19 @@ void netTask(void *) {
       }
       digitalWrite(LED, LOW);
     } else if (online && storeCount > 0) {
+      netBeat("flush");
       storeFlush(10);                                       // ว่าง → ไล่ส่งของค้าง
     }
 
+    // 5 ธ.ค.: log / สุขภาพ node / node เงียบ / status
+    netBeat("logs");
+    drainLogs(online);
+    drainDiag(online);
+    checkNodesSilent();
+    pushStatus(online);
+
     if (lineQuotaReq) {
+      netBeat("line-quota");
       lineQuotaReq = false;
       cloudReleaseTls();
       int usage = lineConsumption(LINE_TOKEN);
@@ -934,12 +1249,15 @@ void netTask(void *) {
           if (k > 0 && (size_t)k < sizeof(tagged)) txt = tagged;
         }
         // ปิด TLS ของ Firebase ก่อน: heap ไม่พอให้ 2 session พร้อมกัน (เคยได้ -32512 Memory allocation failed)
+        netBeat("line");
         cloudReleaseTls();
         heapLog("LINE ก่อนส่ง (ปิด Firebase แล้ว)");
         int code = toUser ? linePush(LINE_TOKEN, LINE_USER_ID, txt, &resp)
                           : lineBroadcast(LINE_TOKEN, txt, &resp);
         Serial.printf("[LINE] %s -> %d\n", toUser ? "push" : "broadcast", code);
         if (code != 200 && resp.length()) Serial.println(resp);
+        if (code == 200) gwLog('I', "LINE ส่งแล้ว: %.60s", lm.text);
+        else gwLog('W', "LINE ส่งไม่ได้ %d largest=%lu", code, (unsigned long)heapLargest());
         if (lm.autoAlert) {
           Lock l;
           S.ln.onResult(code == 200, nowMin());
@@ -1043,6 +1361,9 @@ void setup() {
   ledcAttach(SERVO_PIN, 50, 16);
   dht.begin();
   prefs.begin("coaster", false);
+  gwBootNonce = (uint16_t)(esp_random() ^ micros());
+  logQueue  = xQueueCreate(16, sizeof(LogItem));   // 5 ธ.ค.: gwLog → netTask → /logs
+  diagQueue = xQueueCreate(4, sizeof(DiagItem));
   gwDiagInit();                // 5 ธ.ค.: บูตเพราะอะไร / รีสตาร์ตตัวเองเพราะ error อะไร → ใส่ใน readings (gw_rst)
 
   rxQueue     = xQueueCreate(10, sizeof(RxItem));
@@ -1084,13 +1405,44 @@ void setup() {
   xTaskCreate(otaTask,    "ota",    8192,  nullptr, 1, nullptr);   // E6: ArduinoOTA.handle()
   xTaskCreate(simTask,    "sim",    4096,  nullptr, 2, nullptr);   // node จำลอง (ว่างเฉย ๆ ถ้า simNodes = 0)
 
+  enableLoopWDT();             // 5 ธ.ค.: loop() (ตัวเฝ้า netTask) ค้างเกิน 5 วิ → watchdog รีเซ็ต
   Serial.printf("Gateway ready  (AI model: %s, VIDEO_MODE=%d)\n", AI_TRAINED_ON, VIDEO_MODE);
   if (VIDEO_MODE) Serial.println("!!! VIDEO_MODE=1 เกณฑ์เวลาสั้นมาก (ไม่ดื่ม 1 นาทีก็ยกธง) ใช้อัดคลิปเท่านั้น อัดเสร็จตั้งเป็น 0 แล้วอัปโหลดใหม่ !!!");
   Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ+latency  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3  o=สถานะ OTA  P<ip>:<port>=ทดสอบบอร์ดต่อเข้าคอม");
   if (SIM_NODES) Serial.printf("[SIM] เปิด node จำลอง %d ตัว (id 2..%d) ข้อมูลติด sim:true\n", SIM_NODES, 1 + SIM_NODES);
 }
 
+// 5 ธ.ค.: ตัวเฝ้าจากนอก netTask (รันใน loop ทุก 1 วิ)
+//  - netTask ไม่ขยับเกิน 3 นาที (TLS/HTTP ค้าง) → รีสตาร์ต   (selfHeal อยู่ใน netTask เลยช่วยไม่ได้)
+//  - heap ว่าง < 24 KB ติดกัน 5 นาที และส่ง Firebase ไม่ได้ ≥ 5 นาที (รั่ว/แตกจนเปิด TLS ไม่ได้) → รีสตาร์ต
+//    < 40 KB → log เตือน (ไม่เกิน 1 ครั้ง/ชม.) ดูค่าจริงได้ใน /status/gw heap, largest, heap_min
+// คิวใน flash ไม่หายตอนรีสตาร์ต และเหตุผลขึ้น /logs หลังบูต
+void guardTick() {
+  static uint32_t last = 0, lowSince = 0;
+  static LogLimiter heapWarn;
+  if (millis() - last < 1000) return;
+  last = millis();
+  char note[60];
+  uint32_t beat = netBeatMs;
+  if (!otaActive && beat && millis() - beat > NET_STUCK_MS) {
+    snprintf(note, sizeof(note), "net-stuck at %s %lus", (const char *)netStage, (unsigned long)((millis() - beat) / 1000));
+    healRestart(note);
+  }
+  uint32_t fh = ESP.getFreeHeap();
+  if (fh < HEAP_WARN_B && heapWarn.allow(3600UL * 1000))
+    gwLog('W', "heap ต่ำ free=%lu largest=%lu min=%lu", (unsigned long)fh, (unsigned long)heapLargest(),
+          (unsigned long)ESP.getMinFreeHeap());
+  // รีสตาร์ตเฉพาะตอน heap ต่ำ "และ" ส่ง Firebase ไม่ได้ด้วย (ถ้ายังส่งได้ปกติ heap ต่ำเพราะ TLS เปิดอยู่ก็ไม่เป็นไร)
+  if (fh >= HEAP_LOW_B || millis() - netHealthyMs < HEAP_LOW_MS) lowSince = 0;
+  else if (!lowSince) lowSince = millis() | 1;
+  else if (millis() - lowSince > HEAP_LOW_MS) {
+    snprintf(note, sizeof(note), "heap-low free=%lu largest=%lu", (unsigned long)fh, (unsigned long)heapLargest());
+    healRestart(note);
+  }
+}
+
 void loop() {
+  guardTick();
   handleSerialCommands();
   vTaskDelay(pdMS_TO_TICKS(20));
 }

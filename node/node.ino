@@ -85,6 +85,19 @@ Preferences dbg;
 uint32_t noAckRounds = 0;
 bool lastResetBrownout = false;
 
+// ===== 5 ธ.ค.: รันยาวบน powerbank ไม่มีคอมเสียบ =====
+// สุขภาพ node ส่งไป gateway ทุก 5 นาที (NodeDiag) → dashboard /status/node1 ดูได้ว่า brownout/watchdog/รีบูตกี่ครั้ง
+const uint32_t DIAG_EVERY_MS     = 5UL * 60 * 1000;
+const uint32_t DIAG_FIRST_MS     = 20000;              // ส่งครั้งแรกหลังบูต 20 วิ (รู้ทันทีว่าบูตเพราะอะไร)
+// ไม่ได้ ACK นานเท่านี้ → รีบูตตัวเอง (ต่อ Wi-Fi ใหม่ = หาช่องของ router/gateway ใหม่ เผื่อ router เปลี่ยนช่อง)
+// ถ้ารอบก่อนก็รีบูตเพราะเหตุนี้ (gateway อาจดับอยู่) รอนานขึ้นเป็น 30 นาที ไม่รีบูตวน
+const uint32_t NOACK_RESTART_MS       = 10UL * 60 * 1000;
+const uint32_t NOACK_RESTART_AGAIN_MS = 30UL * 60 * 1000;
+uint32_t lastAckMs = 0;          // millis() ที่ได้ ACK ล่าสุด (0 = ยังไม่เคย นับจากบูต)
+uint8_t  bootReason = 0, prevStage = 0, selfRst = 0;
+uint32_t prevUpS = 0, bootsTotal = 0;
+uint16_t brownTotal = 0, wdtTotal = 0, panicTotal = 0, noackRstTotal = 0;
+
 // จดว่าบูตไปถึงขั้นไหนแล้ว ถ้ารีเซ็ตกลางทาง จะรู้ว่าตายตอนไหน
 // 1 = กำลังเปิด WiFi  2 = เปิด ESP-NOW ได้แล้ว  3 = ส่งรอบแรกเสร็จ
 void markStage(uint8_t st) { dbg.putUChar("stage", st); }
@@ -267,6 +280,15 @@ void debugBoot() {
   Serial.printf("สะสม: บูต %lu ครั้ง, BROWNOUT %lu ครั้ง, PANIC %lu ครั้ง, WATCHDOG %lu ครั้ง  (ส่ง c ใน Serial = ล้าง)\n",
                 (unsigned long)boots, (unsigned long)brown, (unsigned long)panics, (unsigned long)wdts);
   Serial.println("=======================================");
+  // 5 ธ.ค.: เก็บไว้ส่งใน NodeDiag
+  bootReason = (uint8_t)reason;
+  prevStage  = dbg.getUChar("stage", 0);
+  prevUpS    = dbg.getUInt("upS", 0);
+  selfRst    = dbg.getUChar("selfRst", 0);
+  noackRstTotal = (uint16_t)dbg.getUInt("noackRst", 0);
+  bootsTotal = boots; brownTotal = (uint16_t)brown; wdtTotal = (uint16_t)wdts; panicTotal = (uint16_t)panics;
+  if (selfRst) Serial.println("รอบก่อน: รีบูตตัวเองเพราะไม่ได้ ACK จาก gateway นาน");
+  dbg.putUChar("selfRst", 0);
   dbg.putUInt("boots", boots);
   dbg.putUInt("brown", brown);
   dbg.putUInt("panic", panics);
@@ -440,6 +462,51 @@ void enqueue(const NodeMsg &m) {
 }
 
 // ส่งหัวคิวแล้วรอ ACK  คืน true ถ้า gateway ตอบรับ
+// 5 ธ.ค.: ส่งสุขภาพ node (ไม่รอ ACK หายก็ส่งใหม่รอบหน้า)
+void sendDiag() {
+  NodeDiag d = {};
+  d.version = MSG_VERSION;
+  d.type = MSG_DIAG;
+  d.node_id = NODE_ID;
+  d.boot_id = bootId;
+  d.up_s = millis() / 1000;
+  d.prev_up_s = prevUpS;
+  d.boots = bootsTotal;
+  d.brownouts = brownTotal;
+  d.wdts = wdtTotal;
+  d.panics = panicTotal;
+  d.noack_rsts = noackRstTotal;
+  d.reset_reason = bootReason;
+  d.self_rst = selfRst;
+  d.prev_stage = prevStage;
+  d.channel = espnowChannel;
+  d.wifi_ok = WiFi.status() == WL_CONNECTED;
+  d.queued = (uint8_t)min(qCount, 255);
+  d.acked = ackedCount;
+  d.retried = retryCount;
+  d.dropped = droppedCount;
+  d.mac_fail = macFailCount;
+  d.noack_rounds = noAckRounds;
+  d.since_ack_s = (millis() - lastAckMs) / 1000;
+  d.heap = ESP.getFreeHeap();
+  esp_now_send(GATEWAY_MAC, (uint8_t *)&d, sizeof(d));
+}
+
+// 5 ธ.ค.: ไม่ได้ ACK นาน → รีบูต (จดเหตุผลใน NVS แล้วส่งให้ gateway หลังบูต)
+void noAckWatch() {
+  uint32_t limit = selfRst ? NOACK_RESTART_AGAIN_MS : NOACK_RESTART_MS;
+  if (millis() - lastAckMs < limit) return;
+  Serial.printf("[NODE] ไม่ได้ ACK จาก gateway %lu นาที → รีบูตเพื่อต่อ Wi-Fi/หาช่องใหม่\n",
+                (unsigned long)((millis() - lastAckMs) / 60000));
+  dbg.putUInt("upS", millis() / 1000);
+  dbg.putUInt("acked", ackedCount);
+  dbg.putUInt("noAck", noAckRounds);
+  dbg.putUChar("selfRst", 1);
+  dbg.putUInt("noackRst", noackRstTotal + 1);
+  delay(100);
+  ESP.restart();
+}
+
 bool sendHeadAndWaitAck() {
   Pending &p = queue_[qHead];
   p.msg.age_ms = millis() - p.takenMs;
@@ -449,6 +516,7 @@ bool sendHeadAndWaitAck() {
   uint32_t t0 = millis();
   while (millis() - t0 < ACK_TIMEOUT_MS) {
     if (ackReceived && lastAckSeq == p.msg.seq) {
+      lastAckMs = millis();
       rttLast = millis() - t0;             // T08: รอ ACK นานเท่าไร
       rttN++; rttSum += rttLast;
       if (rttLast < rttMin) rttMin = rttLast;
@@ -489,6 +557,12 @@ void loop() {
   if (otaReady) { otaDbgNoteHandle(); otaDbgTick(OTA_HOSTNAME); }
   if (otaReady) ArduinoOTA.handle();   // เรียกทุกรอบ loop (บ่อยมาก เพราะ loop ส่วนใหญ่ return ทันที)
 #endif
+  noAckWatch();
+  static uint32_t lastDiag = 0;
+  if (millis() >= DIAG_FIRST_MS && (lastDiag == 0 || millis() - lastDiag >= DIAG_EVERY_MS)) {
+    lastDiag = millis() | 1;
+    sendDiag();
+  }
   static uint32_t last = 0;
   if (millis() - last < SEND_EVERY_MS) return;
   last = millis();
