@@ -354,6 +354,75 @@ void queueUpload(UpItem &it, JsonDocument &doc) {
   if (xQueueSend(uploadQueue, &it, pdMS_TO_TICKS(200)) != pdTRUE) { Lock l; S.uploadDrop++; }
 }
 
+// ---------------- 5 ธ.ค.: บันทึกสาเหตุ + กู้ตัวเองเมื่อส่ง Firebase ไม่ได้นาน ----------------
+// รอบทดสอบ 24 ชม. แรก gateway ส่งไม่ได้ 12 ชม. โดยไม่มีใครเห็น Serial → ไม่รู้สาเหตุ
+//  - gw_rst (10 นาทีแรกหลังบูต): บูตเพราะอะไร + ถ้ารีสตาร์ตตัวเอง บอกว่า error ล่าสุดคืออะไร
+//  - gw_err (เฉพาะตอนมีปัญหา): error ล่าสุดของ auth/RTDB เช่น "auth 400 QUOTA_EXCEEDED"
+//  ทั้งสองช่องอยู่ใน /readings แถวที่ค้างใน flash ก็มี → ส่งขึ้นทีหลังก็ยังเห็นว่าตอนนั้นเกิดอะไร
+const uint32_t HEAL_RECONNECT_MS = 10UL * 60 * 1000;   // ส่งไม่ได้ 10 นาที → ต่อ Wi-Fi ใหม่ (ทุก 10 นาที)
+const uint32_t HEAL_RESTART_MS   = 30UL * 60 * 1000;   // ส่งไม่ได้ 30 นาที → รีสตาร์ต gateway (คิวใน flash ไม่หาย)
+char gwBootNote[64] = "";
+uint32_t gwHeals = 0;
+
+const char *resetShort(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:  return "POWERON";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_EXT:      return "EXT";
+    case ESP_RST_SW:       return "SW";
+    case ESP_RST_PANIC:    return "PANIC";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "WDT";
+    default:               return "OTHER";
+  }
+}
+
+void gwDiagInit() {
+  Preferences d;
+  d.begin("gwdiag", false);
+  String heal = d.getString("heal", "");
+  gwHeals = d.getUInt("heals", 0);
+  if (heal.length()) d.remove("heal");
+  d.end();
+  snprintf(gwBootNote, sizeof(gwBootNote), "%s%s%s", resetShort(esp_reset_reason()),
+           heal.length() ? " " : "", heal.c_str());
+  Serial.printf("[DIAG] boot=%s  รีสตาร์ตตัวเองไปแล้ว %lu ครั้ง\n", gwBootNote, (unsigned long)gwHeals);
+}
+
+void addGwDiag(JsonDocument &rec) {
+  if (millis() < 10UL * 60 * 1000) rec["gw_rst"] = String(gwBootNote);
+  uint32_t errAt = gwLastErrMs;
+  if (errAt && millis() - errAt < 5UL * 60 * 1000 && gwLastErr[0]) rec["gw_err"] = String(gwLastErr);
+}
+
+void selfHeal(bool online) {
+  static uint32_t lastReconnectMs = 0;
+  uint32_t bad = millis() - netHealthyMs;
+  if (bad >= HEAL_RESTART_MS) {
+    char note[48];
+    snprintf(note, sizeof(note), "heal %s %s", online ? "wifi-ok" : "wifi-down", gwLastErr);
+    Preferences d;
+    d.begin("gwdiag", false);
+    d.putString("heal", note);
+    d.putUInt("heals", d.getUInt("heals", 0) + 1);
+    d.end();
+    Serial.printf("[HEAL] ส่ง Firebase ไม่ได้มา %lu นาที → รีสตาร์ต gateway (%s)\n", (unsigned long)(bad / 60000), note);
+    delay(300);
+    ESP.restart();
+  }
+  if (bad >= HEAL_RECONNECT_MS && millis() - lastReconnectMs >= HEAL_RECONNECT_MS) {
+    lastReconnectMs = millis();
+    Serial.printf("[HEAL] ส่ง Firebase ไม่ได้มา %lu นาที (error ล่าสุด: %s) → ต่อ Wi-Fi ใหม่\n",
+                  (unsigned long)(bad / 60000), gwLastErr[0] ? gwLastErr : "-");
+    cloudReleaseTls();
+    WiFi.disconnect();
+    vTaskDelay(pdMS_TO_TICKS(500));
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+  }
+}
+
+
 // ---------------- จำยอดดื่มข้ามรีบูต (NVS) ----------------
 // gateway ไฟดับ/อัปโค้ดใหม่ ยอดวันนี้กับเวลาดื่มล่าสุดไม่หาย (คืนค่าตอนได้เวลา NTP แล้ว)
 Preferences prefs;
@@ -497,6 +566,7 @@ void handleExtraNode(const RxItem &it, const LinkStat &linkSt) {
     rec["estop"]     = (bool)estop;
     rec["line_sent"] = false;
     rec["gw_up_s"]   = millis() / 1000;            // T08: ค่าลดลง = gateway รีบูต
+    addGwDiag(rec);
     if (it.sim) rec["sim"] = true;
   }
   rec["srv_ts"][".sv"] = "timestamp";              // T08: เวลาที่ Firebase บันทึก (latency)
@@ -582,6 +652,7 @@ void nodeTask(void *) {
       rec["estop"]     = (bool)estop;
       rec["line_sent"] = S.lineSent;
       rec["gw_up_s"]   = millis() / 1000;              // T08: gateway เปิดมากี่วินาที (ค่าลดลง = gateway รีบูต)
+      addGwDiag(rec);
     }
     // T08: เวลาที่ Firebase บันทึกจริง (server ใส่เอง) ใช้คู่กับ ts คำนวณ latency node → cloud ใน tools/metrics.py
     rec["srv_ts"][".sv"] = "timestamp";
@@ -803,10 +874,13 @@ volatile bool lineQuotaReq = false;   // Serial 'q' → netTask เช็คโ�
 void netTask(void *) {
   cloudBegin();
   storeBegin();
+  netHealthyMs = millis();
   uint32_t lastWifiTry = 0;
   for (;;) {
-    if (otaActive) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }   // E6: พัก HTTPS ระหว่างอัป firmware
+    if (otaActive) { vTaskDelay(pdMS_TO_TICKS(200)); netHealthyMs = millis(); continue; }   // E6: พัก HTTPS ระหว่างอัป firmware
     bool online = WiFi.status() == WL_CONNECTED;
+    if (online && storeCount == 0) netHealthyMs = millis();   // ออนไลน์และไม่มีของค้าง = ปกติ
+    selfHeal(online);
     if (!online && millis() - lastWifiTry > 10000) {      // Robustness: ต่อใหม่ทุก 10 วิ
       lastWifiTry = millis();
       Serial.println("[NET] WiFi lost, reconnecting");
@@ -902,11 +976,15 @@ void simTask(void *) {
 // ---------------- Serial (loop) ----------------
 void printStatus() {
   Lock l;
-  Serial.printf("[STATUS] rx=%lu dup=%lu upDrop=%lu fbOk=%lu fbFail=%lu flash=%lu(drop %lu) wifi=%s heap=%lu largest=%lu\n",
+  Serial.printf("[STATUS] rx=%lu dup=%lu upDrop=%lu fbOk=%lu fbFail=%lu flash=%lu(drop %lu thin %lu) wifi=%s heap=%lu largest=%lu\n",
                 (unsigned long)S.rxCount, (unsigned long)S.dupCount, (unsigned long)S.uploadDrop,
                 (unsigned long)fbOk, (unsigned long)fbFail, (unsigned long)storeCount,
-                (unsigned long)storeDropped, WiFi.status() == WL_CONNECTED ? "ok" : "DOWN",
+                (unsigned long)storeDropped, (unsigned long)storeThinned, WiFi.status() == WL_CONNECTED ? "ok" : "DOWN",
                 (unsigned long)ESP.getFreeHeap(), (unsigned long)heapLargest());
+  Serial.printf("[STATUS] ปกติล่าสุด %lu วิก่อน  auth พลาด %lu ครั้ง (รอ %lu วิ)  error ล่าสุด: %s  boot=%s  รีสตาร์ตตัวเอง %lu ครั้ง\n",
+                (unsigned long)((millis() - netHealthyMs) / 1000), (unsigned long)fbAuth.fails,
+                (unsigned long)(fbAuth.backoffMs / 1000), gwLastErr[0] ? gwLastErr : "-", gwBootNote,
+                (unsigned long)gwHeals);
   for (auto &e : extraNodes)
     if (e.used)
       Serial.printf("  node %u%s: วันนี้ %.0f ml  ดื่มล่าสุด %.0f นาทีก่อน  แก้ว=%s\n", e.id, e.sim ? " (จำลอง)" : "",
@@ -965,6 +1043,7 @@ void setup() {
   ledcAttach(SERVO_PIN, 50, 16);
   dht.begin();
   prefs.begin("coaster", false);
+  gwDiagInit();                // 5 ธ.ค.: บูตเพราะอะไร / รีสตาร์ตตัวเองเพราะ error อะไร → ใส่ใน readings (gw_rst)
 
   rxQueue     = xQueueCreate(10, sizeof(RxItem));
   uploadQueue = xQueueCreate(6, sizeof(UpItem));
