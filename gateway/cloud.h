@@ -37,6 +37,7 @@ struct UpItem {
 WiFiClientSecure fbClient;
 HTTPClient fbHttp;
 uint32_t fbOk = 0, fbFail = 0;
+volatile uint32_t netHealthyMs = 0;   // ครั้งล่าสุดที่ "ปกติ" (ส่ง Firebase ได้ 200 หรือออนไลน์และไม่มีของค้าง) ใช้กู้ตัวเองใน netTask
 
 void cloudBegin() {
   secureClient(fbClient);   // E5: ตรวจ cert ด้วย root CA (root_ca.h)
@@ -63,7 +64,7 @@ int fbRequest(const char *method, const String &path, const String &body) {
   if (fbAuthEnabled()) {
     if (!fbTokenFresh()) cloudReleaseTls();   // ต่ออายุ/ล็อกอินต้องเปิด TLS อีกตัว → ปิดของ Firebase ก่อน
     String tok = fbToken();
-    if (!tok.length()) return -3;          // ล็อกอินไม่ได้ (รหัสผิด / API key ผิด) เก็บลง flash ไว้ก่อน
+    if (!tok.length()) { fbFail++; return -3; }   // ล็อกอินไม่ได้ (รหัสผิด / quota / เน็ต) เก็บลง flash ไว้ก่อน
     auth = "?auth=" + tok;
   } else if (strlen(DB_AUTH)) {
     auth = String("?auth=") + DB_AUTH;
@@ -77,8 +78,10 @@ int fbRequest(const char *method, const String &path, const String &body) {
     fbClient.stop();        // เริ่ม connection ใหม่รอบหน้า
     fbFail++;
     Serial.printf("[CLOUD] %s %s -> %d\n", method, path.c_str(), code);
+    gwSetErr("rtdb %d", code);
   } else {
     fbOk++;
+    netHealthyMs = millis();
 #if defined(VIDEO_MODE) && VIDEO_MODE
     Serial.printf("[CLOUD] OK %s %s -> Firebase\n", method, path.c_str());
 #endif
@@ -102,11 +105,29 @@ bool fbUpload(const UpItem &it) {
 // ---------------- คิวบน flash (LittleFS) ----------------
 // ไฟล์ /queue.txt  บรรทัดละรายการ: path<TAB>key<TAB>json
 // อยู่รอดแม้ gateway ดับ/รีเซ็ต พอเน็ตกลับมา netTask ค่อย ๆ ไล่ส่ง (เก่าสุดก่อน)
+//
+// 5 ธ.ค.: รอบทดสอบ 24 ชม. คิวเดิม (300 KB) เต็มใน 55 นาที (1 แถว ~450 B ไม่ใช่ ~300 B) แล้วทิ้งข้อมูลใหม่ทั้งหมด
+// → หายไป 11.5 ชม.  แก้เป็น:
+//   1. คิวใหญ่ขึ้น (สูงสุด 900 KB หรือ 60% ของ LittleFS)
+//   2. ใกล้เต็มแล้ว "เก็บห่างขึ้น" แทนทิ้งทั้งหมด (เฉพาะ readings, drinks/refills เก็บทุกรายการ)
+//        ใช้ไป < 60%  เก็บทุกแถว (ทุก 5 วิ)      ≈ 1.6 ชม.
+//        60–85%       เก็บ 1 ใน 6  (ทุก 30 วิ)   ≈ 4 ชม.
+//        85–100%      เก็บ 1 ใน 60 (ทุก 5 นาที)  ≈ 20 ชม.
+//   3. ส่งของค้างแบบจำตำแหน่ง (/queue.pos) ไม่ต้องเขียนไฟล์ใหม่ทั้งไฟล์ทุกรอบ (เดิมต้องมีที่ว่างเท่าตัวไฟล์)
 const char *QFILE = "/queue.txt";
-const char *QTMP  = "/queue.tmp";
-const size_t QFILE_MAX = 300 * 1024;    // ~1,000 รายการ (~1.5 ชม. ที่ 5 วิ/ค่า)
+const char *QPOS  = "/queue.pos";
+const char *QTMP  = "/queue.tmp";       // ไฟล์ชั่วคราวของเวอร์ชันเก่า ลบทิ้งตอนบูต
+size_t   qMax = 300 * 1024;             // ตั้งใหม่ตอน storeBegin ตามขนาด LittleFS
+const uint32_t THIN_MID = 6, THIN_HIGH = 60;
 bool fsOk = false;
-uint32_t storeCount = 0, storeDropped = 0;
+uint32_t storeCount = 0, storeDropped = 0, storeThinned = 0;
+uint32_t qPos = 0;                      // ส่งไปแล้วถึง byte ไหนของ queue.txt
+uint32_t thinCounter = 0;
+
+void qPosSave() {
+  File p = LittleFS.open(QPOS, FILE_WRITE);
+  if (p) { p.print(qPos); p.close(); }
+}
 
 void storeBegin() {
   fsOk = LittleFS.begin(false);
@@ -119,18 +140,40 @@ void storeBegin() {
     Serial.println("[STORE] LittleFS ใช้ไม่ได้ → ไม่มีคิว offline (เช็ค Partition Scheme ต้องมีส่วน SPIFFS/FS)");
     return;
   }
-  Serial.printf("[STORE] LittleFS พร้อม (%u/%u KB)\n", (unsigned)(LittleFS.usedBytes() / 1024), (unsigned)(LittleFS.totalBytes() / 1024));
+  LittleFS.remove(QTMP);
+  qMax = min((size_t)(900 * 1024), LittleFS.totalBytes() * 6 / 10);
+  qPos = 0;
+  File p = LittleFS.open(QPOS, FILE_READ);
+  if (p) { qPos = p.readString().toInt(); p.close(); }
   File f = LittleFS.open(QFILE, FILE_READ);
   storeCount = 0;
-  if (f) { while (f.available()) { f.readStringUntil('\n'); storeCount++; } f.close(); }
-  Serial.printf("[STORE] ค้างใน flash %lu รายการ\n", (unsigned long)storeCount);
+  if (f) {
+    if (qPos > f.size()) qPos = 0;
+    f.seek(qPos);
+    while (f.available()) { if (f.readStringUntil('\n').length()) storeCount++; }
+    f.close();
+  }
+  Serial.printf("[STORE] LittleFS พร้อม (%u/%u KB) คิวสูงสุด %u KB  ค้างใน flash %lu รายการ\n",
+                (unsigned)(LittleFS.usedBytes() / 1024), (unsigned)(LittleFS.totalBytes() / 1024),
+                (unsigned)(qMax / 1024), (unsigned long)storeCount);
 }
 
 bool storeAppend(const UpItem &it) {
   if (!fsOk) return false;
   File f = LittleFS.open(QFILE, FILE_APPEND);
   if (!f) return false;
-  if (f.size() > QFILE_MAX) { f.close(); storeDropped++; return false; }   // เต็ม ทิ้งค่าใหม่
+  size_t size = f.size();
+  size_t pending = size > qPos ? size - qPos : 0;          // ส่วนที่ยังไม่ได้ส่ง
+  size_t freeB = LittleFS.totalBytes() - LittleFS.usedBytes();
+  if (pending > qMax || freeB < 32 * 1024) {               // เต็มจริง ๆ → ทิ้งค่าใหม่
+    f.close();
+    storeDropped++;
+    return false;
+  }
+  if (strcmp(it.path, "readings") == 0) {                  // ใกล้เต็ม → เก็บห่างขึ้น (ดื่ม/เติมน้ำเก็บทุกครั้ง)
+    uint32_t every = pending > qMax * 85 / 100 ? THIN_HIGH : pending > qMax * 60 / 100 ? THIN_MID : 1;
+    if (every > 1 && (thinCounter++ % every) != 0) { f.close(); storeThinned++; return true; }
+  }
   f.print(String(it.path) + "\t" + it.key + "\t" + it.body + "\n");
   f.close();
   storeCount++;
@@ -141,36 +184,38 @@ bool storeAppend(const UpItem &it) {
 int storeFlush(int maxItems) {
   if (!fsOk || storeCount == 0) return 0;
   File in = LittleFS.open(QFILE, FILE_READ);
-  if (!in) { storeCount = 0; return 0; }
+  if (!in) { storeCount = 0; qPos = 0; LittleFS.remove(QPOS); return 0; }
+  if (qPos > in.size()) qPos = 0;
+  in.seek(qPos);
   int sent = 0;
-  bool failed = false;
-  File out;
-  while (in.available()) {
+  uint32_t used = 0;                       // แถวที่ผ่านไปแล้ว (ส่งสำเร็จ + แถวเสียที่ทิ้ง)
+  while (sent < maxItems && in.available()) {
     String line = in.readStringUntil('\n');
-    if (line.length() == 0) continue;
-    if (!failed && sent < maxItems) {
-      int t1 = line.indexOf('\t'), t2 = line.indexOf('\t', t1 + 1);
-      if (t1 > 0 && t2 > t1) {
-        UpItem it = {};
-        strlcpy(it.path, line.substring(0, t1).c_str(), sizeof(it.path));
-        strlcpy(it.key,  line.substring(t1 + 1, t2).c_str(), sizeof(it.key));
-        strlcpy(it.body, line.substring(t2 + 1).c_str(), sizeof(it.body));
-        it.latest = false;
-        if (fbUpload(it)) { sent++; continue; }
-        if (sent == 0) { in.close(); return 0; }   // ยังส่งไม่ได้เลย ไม่ต้องเขียนไฟล์ใหม่
-        failed = true;
-      } else {
-        continue;                          // บรรทัดเสีย ทิ้ง
-      }
-    }
-    if (!out) out = LittleFS.open(QTMP, FILE_WRITE);
-    out.print(line + "\n");                // ยังไม่ได้ส่ง เก็บไว้
+    uint32_t after = in.position();
+    if (line.length() == 0) { qPos = after; continue; }
+    int t1 = line.indexOf('\t'), t2 = line.indexOf('\t', t1 + 1);
+    if (t1 <= 0 || t2 <= t1) { qPos = after; used++; continue; }   // บรรทัดเสีย ทิ้ง
+    UpItem it = {};
+    strlcpy(it.path, line.substring(0, t1).c_str(), sizeof(it.path));
+    strlcpy(it.key,  line.substring(t1 + 1, t2).c_str(), sizeof(it.key));
+    strlcpy(it.body, line.substring(t2 + 1).c_str(), sizeof(it.body));
+    it.latest = false;
+    if (!fbUpload(it)) break;              // ยังส่งไม่ได้ รอบหน้าค่อยต่อจากตรงนี้
+    sent++; used++;
+    qPos = after;
   }
+  bool done = !in.available();
   in.close();
-  LittleFS.remove(QFILE);
-  if (out) { out.close(); LittleFS.rename(QTMP, QFILE); }
-  storeCount = storeCount > (uint32_t)sent ? storeCount - sent : 0;
-  if (!LittleFS.exists(QFILE)) storeCount = 0;
+  storeCount = storeCount > used ? storeCount - used : 0;
+  if (done) {                              // ส่งหมดแล้ว ลบไฟล์ เริ่มใหม่
+    LittleFS.remove(QFILE);
+    LittleFS.remove(QPOS);
+    qPos = 0;
+    storeCount = 0;
+    thinCounter = 0;
+  } else if (used) {
+    qPosSave();
+  }
   if (sent) Serial.printf("[STORE] ส่งค้างสำเร็จ %d รายการ เหลือ %lu\n", sent, (unsigned long)storeCount);
   return sent;
 }

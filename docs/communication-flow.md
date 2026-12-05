@@ -224,9 +224,10 @@ Authorization: Bearer <LINE_TOKEN>
 | LINE | ครั้งแรกหลังธงยกค้าง 10 นาที, ซ้ำทุก 30, ห่าง ≥ 20, ≤ 6/วัน, ลองใหม่ 1 นาที ≤ 3 ครั้ง | `line_notify.h` |
 | ช่วงเงียบ | 22:00–07:00 ไม่ยกธง ไม่ส่ง LINE | `QUIET_START_H/END_H` |
 | HTTPS timeout | connect 8 s / read 8 s, keep-alive | `cloud.h` |
-| Firebase idToken | อายุ 1 ชม., refresh ก่อนหมด 5 นาที, ลองใหม่ห่าง ≥ 15 s | `firebase_auth.h` |
+| Firebase idToken | อายุ 1 ชม., refresh ก่อนหมด 5 นาที, พลาดแล้วรอ 15 s → 30 → 60 … ≤ 10 นาที (QUOTA_EXCEEDED รอ ≥ 10 นาที) | `firebase_auth.h` |
 | WiFi reconnect (gateway) | ทุก 10 s | `netTask` |
-| flash queue | ≤ 300 KB (≈ 1,000 รายการ ≈ 1.5 ชม.), ไล่ส่ง 10 รายการ/รอบว่าง | `QFILE_MAX`, `storeFlush(10)` |
+| flash queue | ≤ 900 KB (60% ของ LittleFS); < 60% เก็บทุกแถว, 60–85% เก็บ 1/6, > 85% เก็บ 1/60 → รองรับเน็ตล่ม ~1 วัน; ไล่ส่ง 10 รายการ/รอบว่าง จำตำแหน่งใน `/queue.pos` | `qMax`, `storeFlush(10)` |
+| กู้ตัวเอง (gateway) | ส่ง Firebase ไม่ได้ 10 นาที → ต่อ Wi-Fi ใหม่, 30 นาที → รีสตาร์ต (สาเหตุลง NVS → `gw_rst`) | `selfHeal()` |
 | dashboard Offline | `/latest/<node>.ts` เก่ากว่า 30 s, เช็กทุก 2 s | `OFFLINE_TIMEOUT_MS` |
 | node จำลอง | ทุก 5 s, node 2 รอบ 4 นาที ~30 ml, node 3 รอบ 8 นาที ~40 ml | `sim_nodes.h` |
 
@@ -284,9 +285,9 @@ sequenceDiagram
 | node เงียบ ≥ 60 s | AI ห้ามยกธงใหม่ ("node เงียบ") | dashboard ขึ้น Offline หลัง 30 s |
 | WiFi gateway หลุด | `WiFi.reconnect()` ทุก 10 s, ข้อมูลลง LittleFS | ESP-NOW ยังรับได้ระหว่างนั้น |
 | Firebase ตอบ ≠ 200 | `fbClient.stop()` แล้วเก็บลง flash | ส่งซ้ำทีหลัง |
-| Firebase ตอบ 401 | ล้าง token → sign-in ใหม่รอบหน้า | — |
+| Firebase ตอบ 401 | ล้าง token → sign-in ใหม่รอบหน้า (ตามเวลารอ backoff ไม่ข้าม) | `gw_err` ใน readings |
 | ล็อกอินไม่ได้ | `fbRequest` คืน −3, เก็บลง flash | — |
-| flash เต็ม (300 KB) | ทิ้งรายการใหม่ (`storeDropped`) | — |
+| flash ใกล้เต็ม / เต็ม | เก็บ readings ห่างขึ้น (`storeThinned`), เต็มจริงทิ้งรายการใหม่ (`storeDropped`) | ดื่ม/เติมน้ำเก็บทุกครั้ง |
 | gateway รีบูต | คิว flash อยู่รอด, ยอดดื่มวันนี้/ดื่มล่าสุดคืนจาก NVS หลังได้ NTP | `gw_up_s` ลดลงใน Firebase |
 | node รีบูต | `boot_id` ใหม่, `seq` เริ่ม 1, ACK ของรอบเก่าถูกทิ้ง | คิว RAM ของ node หาย |
 | LINE ส่งพลาด | ลองใหม่หลัง 1 นาที ≤ 3 ครั้ง, ไม่นับโควตา | — |
