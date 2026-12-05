@@ -47,7 +47,9 @@ const uint32_t MOCK_SIP_EVERY_MS = 60000;      // จิบอัตโนมั
 #ifndef OTA_HOSTNAME
 #define OTA_HOSTNAME "smartcoaster-node1"
 #endif
-const uint32_t WIFI_JOIN_TIMEOUT_MS = 10000;    // รอต่อ WiFi ตอนบูตนานสุดเท่านี้ ไม่ติด = ทำงานแบบเดิม
+const uint32_t WIFI_JOIN_TIMEOUT_MS = 20000;    // รอต่อ WiFi ตอนบูตนานสุดเท่านี้ ไม่ติด = ทำงานแบบเดิม (5 ธ.ค.: 10 → 20 วิ hotspot iPhone ต่อช้า)
+const uint32_t WIFI_RETRY_MS = 5UL * 60 * 1000;  // 5 ธ.ค.: บูตแล้วต่อไม่ติด → ลองใหม่เองทุก 5 นาที (ไม่ต้องรีบูต) ระหว่างลอง ESP-NOW อาจพลาด ~20 วิ ค่าเก็บในคิว
+volatile uint16_t wifiLastReason = 0;            // เหตุที่ต่อไม่ติดล่าสุด (จาก driver)
 bool otaReady = false;                          // true = ต่อ WiFi ได้และ OTA พร้อม
 uint8_t espnowChannel = WIFI_CHANNEL;           // ช่องที่ใช้จริง (ต่อ WiFi ได้ = ช่องของ router)
 // ===================================================================
@@ -310,6 +312,7 @@ void debugSave() {
 }
 
 // ---------- E6: WiFi + OTA ----------
+void onWifiDisconnected(arduino_event_id_t, arduino_event_info_t info) { wifiLastReason = info.wifi_sta_disconnected.reason; }
 // ต่อ WiFi เดียวกับ gateway (ไม่ต่อ = คืน false แล้วใช้ WIFI_CHANNEL แบบเดิม)
 bool wifiJoin() {
 #if NODE_OTA && defined(WIFI_SSID) && defined(OTA_PASSWORD)
@@ -318,12 +321,18 @@ bool wifiJoin() {
     return false;
   }
   WiFi.setHostname(OTA_HOSTNAME);
+  esp_wifi_set_max_tx_power(80);   // 5 ธ.ค.: ตอนต่อใช้กำลังส่งเต็ม (8.5 dBm อาจไม่พอให้ hotspot ตอบ) ต่อเสร็จค่อยลด
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.printf("[WiFi] ต่อ \"%s\"", WIFI_SSID);
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_JOIN_TIMEOUT_MS) { delay(250); Serial.print('.'); }
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.printf("\n[WiFi] ต่อไม่ติด → ไม่มี OTA รอบนี้ ใช้ช่อง %d แบบเดิม (รีบูตเพื่อลองใหม่)\n", WIFI_CHANNEL);
+    Serial.printf("\n[WiFi] ต่อไม่ติด (status %d, เหตุ %u %s)\n", (int)WiFi.status(), wifiLastReason,
+                  WiFi.disconnectReasonName((wifi_err_reason_t)wifiLastReason));
+    Serial.println("[WiFi] เช็ค: iPhone เปิด Maximize Compatibility + เปิดหน้า Personal Hotspot ค้างไว้, SSID/รหัสใน node/secrets.h");
+    Serial.printf("[WiFi] → ไม่มี OTA ตอนนี้ ใช้ช่อง %d แบบเดิม จะลองต่อใหม่เองทุก %lu นาที\n", WIFI_CHANNEL,
+                  (unsigned long)(WIFI_RETRY_MS / 60000));
+    if (TX_POWER_QDBM > 0) esp_wifi_set_max_tx_power(TX_POWER_QDBM);
     WiFi.disconnect(false, false);   // หยุดสแกนหา router ไม่งั้นวิทยุกระโดดช่อง ESP-NOW หลุด
     WiFi.setAutoReconnect(false);
     return false;
@@ -419,6 +428,7 @@ void setup() {
   markStage(1);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
+  WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   if (TX_POWER_QDBM > 0) esp_wifi_set_max_tx_power(TX_POWER_QDBM);
   bool wifiJoined = wifiJoin();
   if (!wifiJoined) esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
@@ -539,6 +549,49 @@ void flushQueue() {
   }
 }
 
+// 5 ธ.ค.: บูตแล้วต่อ Wi-Fi ไม่ติด → ลองใหม่ทุก WIFI_RETRY_MS โดยไม่ต้องรีบูต (OTA จะขึ้นเองเมื่อต่อได้)
+void wifiRetryTick() {
+#if NODE_OTA && defined(WIFI_SSID) && defined(OTA_PASSWORD)
+  static uint32_t lastTry = 0, startedMs = 0;
+  static bool trying = false;
+  if (otaReady || strlen(OTA_PASSWORD) == 0) return;
+  if (!trying) {
+    if (millis() - lastTry < WIFI_RETRY_MS) return;
+    lastTry = millis();
+    trying = true;
+    startedMs = millis();
+    Serial.println("[WiFi] ลองต่อ Wi-Fi ใหม่ (เบื้องหลัง)");
+    esp_wifi_set_max_tx_power(80);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    return;
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    trying = false;
+    espnowChannel = WiFi.channel();
+    if (TX_POWER_QDBM > 0) esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+    esp_now_peer_info_t peer = {};
+    memcpy(peer.peer_addr, GATEWAY_MAC, 6);
+    peer.channel = 0;                         // ตามช่องของ Wi-Fi ที่ต่ออยู่
+    peer.ifidx = WIFI_IF_STA;
+    peer.encrypt = false;
+    esp_now_mod_peer(&peer);
+    Serial.printf("[WiFi] ต่อได้แล้ว IP=%s ช่อง %d → เปิด OTA\n", WiFi.localIP().toString().c_str(), espnowChannel);
+    otaSetup();
+    return;
+  }
+  if (millis() - startedMs > WIFI_JOIN_TIMEOUT_MS) {
+    trying = false;
+    Serial.printf("[WiFi] ยังต่อไม่ติด (เหตุ %u %s) ลองใหม่ใน %lu นาที\n", wifiLastReason,
+                  WiFi.disconnectReasonName((wifi_err_reason_t)wifiLastReason), (unsigned long)(WIFI_RETRY_MS / 60000));
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false, false);
+    esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);   // กลับช่องเดิมให้ ESP-NOW
+    if (TX_POWER_QDBM > 0) esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+  }
+#endif
+}
+
 void loop() {
 #if MOCK_WEIGHT
   mockHandleSerial();
@@ -558,6 +611,7 @@ void loop() {
   if (otaReady) ArduinoOTA.handle();   // เรียกทุกรอบ loop (บ่อยมาก เพราะ loop ส่วนใหญ่ return ทันที)
 #endif
   noAckWatch();
+  wifiRetryTick();
   static uint32_t lastDiag = 0;
   if (millis() >= DIAG_FIRST_MS && (lastDiag == 0 || millis() - lastDiag >= DIAG_EVERY_MS)) {
     lastDiag = millis() | 1;
