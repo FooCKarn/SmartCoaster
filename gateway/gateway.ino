@@ -1173,6 +1173,22 @@ void pushStatus(bool online) {
   netHealthyMs = h;
 }
 
+// 5 ธ.ค.: เหตุที่ Wi-Fi หลุด/ต่อไม่ติด (จาก driver) ไว้ดูใน log ว่าเป็นรหัสผ่านผิด / หา AP ไม่เจอ / สัญญาณ
+volatile uint16_t wifiLastReason = 0;
+uint32_t wifiDownSinceMs = 0;
+const uint32_t WIFI_KICK_MS = 30000;   // หลุดเกิน 30 วิ → ต่อใหม่ทั้งหมด ทุก 30 วิ (นานพอให้ hotspot ช้า ๆ ต่อเสร็จ)
+void onWifiDisconnected(arduino_event_id_t, arduino_event_info_t info) {
+  uint16_t r = info.wifi_sta_disconnected.reason;
+  static uint16_t lastLogged = 0;
+  static uint32_t lastLoggedMs = 0;
+  wifiLastReason = r;
+  if (r != lastLogged || millis() - lastLoggedMs > 5UL * 60 * 1000) {   // เหตุเดิมซ้ำไม่เกิน 1 ครั้ง/5 นาที
+    lastLogged = r;
+    lastLoggedMs = millis();
+    gwLog('W', "Wi-Fi หลุด/ต่อไม่ได้ เหตุ %u %s", r, WiFi.disconnectReasonName((wifi_err_reason_t)r));
+  }
+}
+
 void netTask(void *) {
   netBeat("begin");
   cloudBegin();
@@ -1186,10 +1202,19 @@ void netTask(void *) {
     if (online && storeCount == 0) netHealthyMs = millis();   // ออนไลน์และไม่มีของค้าง = ปกติ
     selfHeal(online);
     watchWifiAndTime(online);
-    if (!online && millis() - lastWifiTry > 10000) {      // Robustness: ต่อใหม่ทุก 10 วิ
+    // 5 ธ.ค.: เดิมสั่ง WiFi.reconnect() ทุก 10 วิ ซ้อนกับ autoReconnect ของ driver
+    // → ตัดการเชื่อมต่อที่กำลังทำอยู่ทุกรอบ ("sta is connecting, return error") hotspot ที่ต่อช้ากว่า 10 วิ เลยไม่มีวันติด
+    // ตอนนี้ปล่อยให้ autoReconnect ทำ ถ้าหลุดเกิน WIFI_KICK_MS ค่อย disconnect + begin ใหม่ทั้งหมด (ทุก WIFI_KICK_MS)
+    if (online) wifiDownSinceMs = 0;
+    else if (!wifiDownSinceMs) wifiDownSinceMs = millis() | 1;
+    if (!online && millis() - wifiDownSinceMs > WIFI_KICK_MS && millis() - lastWifiTry > WIFI_KICK_MS) {
       lastWifiTry = millis();
-      Serial.println("[NET] WiFi lost, reconnecting");
-      WiFi.reconnect();
+      Serial.printf("[NET] Wi-Fi ยังไม่ติด %lu วิ (status %d, เหตุล่าสุด %u %s) → เริ่มต่อใหม่\n",
+                    (unsigned long)((millis() - wifiDownSinceMs) / 1000), (int)WiFi.status(), wifiLastReason,
+                    WiFi.disconnectReasonName((wifi_err_reason_t)wifiLastReason));
+      WiFi.disconnect(false, false);
+      vTaskDelay(pdMS_TO_TICKS(300));
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
     }
 
     UpItem it;
@@ -1381,6 +1406,7 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);   // ปิดโหมดประหยัดไฟ Wi-Fi ไม่งั้นวิทยุหลับเป็นช่วง ๆ แล้วพลาดแพ็กเก็ต ESP-NOW จาก node (macFail)
   WiFi.setAutoReconnect(true);
+  WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);   // 5 ธ.ค.: เหตุที่หลุด → /logs
   Serial.printf("Gateway MAC = %s  <- ต้องตรงกับ GATEWAY_MAC ใน node.ino\n", WiFi.macAddress().c_str());
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.print("WiFi connecting");
