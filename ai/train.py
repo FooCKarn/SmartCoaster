@@ -18,6 +18,7 @@ gateway ใช้ค่าความเสี่ยงนี้ตัดสิ
        python ai/train.py --firebase smartcoaster-export.json
      ถ้าข้อมูลจริงยังน้อย เติมข้อมูลจำลองผสมได้:
        python ai/train.py --firebase smartcoaster-export.json --mix-synthetic
+       python ai/train.py --firebase smartcoaster-export.json --with-imputed export   # รวม /readings_imputed
 
   ผลลัพธ์ (accuracy / precision / recall / F1 + confusion matrix) พิมพ์ออกจอ ใช้ใส่ report หัวข้อ AI accuracy ได้
   แล้วคัดลอก gateway/ai_model.h ที่ได้ไปอัปโหลดลง gateway ใหม่
@@ -108,10 +109,17 @@ def simulate(days=60, seed=1):
 
 
 # ---------------------------------------------------------------- data: Firebase export
-def load_firebase(path):
+def load_firebase(path, imputed_path=None):
     with open(path, encoding="utf-8") as f:
         db = json.load(f)
-    readings = [r for r in (db.get("readings") or {}).values()
+    src = list((db.get("readings") or {}).values())
+    if imputed_path:
+        # แถวเติมจาก tools/impute_gaps.py (ไฟล์ .json) หรือ node /readings_imputed ใน export เดียวกัน (ใส่ "export")
+        imp_db = db if imputed_path == "export" else json.load(open(imputed_path, encoding="utf-8"))
+        imp = list((imp_db.get("readings_imputed") or {}).values())
+        print(f"รวมแถวที่เติม (imputed) {len(imp)} แถว")
+        src += imp
+    readings = [r for r in src
                 if isinstance(r, dict) and isinstance(r.get("ai_x"), list)
                 and len(r["ai_x"]) == len(FEATURES) and not r.get("demo") and not r.get("sim") and r.get("ts")]
     drinks = sorted((float(v["ts"]), float(v.get("ml", 0)))
@@ -223,6 +231,7 @@ def main():
     ap.add_argument("--synthetic", action="store_true", help="ใช้ข้อมูลจำลอง")
     ap.add_argument("--firebase", metavar="EXPORT_JSON", help="ไฟล์ Export JSON จาก Firebase RTDB")
     ap.add_argument("--csv", metavar="CSV", help="dataset จาก ai/make_dataset.py เช่น ai/data/office_hydration_v1.csv")
+    ap.add_argument("--with-imputed", metavar="JSON|export", help="รวมแถวที่เติมช่วงข้อมูลหาย (tools/impute_gaps.py) เข้าการเทรน")
     ap.add_argument("--mix-synthetic", action="store_true", help="ผสมข้อมูลจำลองเข้ากับข้อมูลจริง")
     ap.add_argument("--days", type=int, default=60, help="จำนวนวันที่จำลอง (default 60)")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "gateway", "ai_model.h"))
@@ -234,7 +243,7 @@ def main():
     if a.csv:
         parts.append(load_csv(a.csv)); source.append(os.path.basename(a.csv))
     if a.firebase:
-        parts.append(load_firebase(a.firebase)); source.append("firebase")
+        parts.append(load_firebase(a.firebase, a.with_imputed)); source.append("firebase")
     if a.synthetic or a.mix_synthetic:
         parts.append(simulate(a.days)); source.append(f"synthetic {a.days} days")
     X = np.vstack([p[0] for p in parts]); y = np.concatenate([p[1] for p in parts])
