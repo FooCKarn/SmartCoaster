@@ -22,6 +22,7 @@ int percentOf(float v) {          // % โดยประมาณของ Li-i
   return 100;
 }
 
+// แปลแรงดันแบตเป็นสถานะ พร้อมคำใบ้เวลาค่าผิดปกติ
 const char *stateText(float v) {
   if (v < 0.5f)  return "ไม่มีแรงดัน - เช็คสาย OUT+ และตัวต้านทานตัวบน";
   if (v < 3.0f)  return "ต่ำมาก - แบตหมดหรือวงจรป้องกันตัดไฟ";
@@ -35,6 +36,7 @@ void setup() {
   Serial.println("t10 TP4056 + battery sense (GPIO34)");
 }
 
+// อ่านแรงดันที่ขา แล้วคูณกลับด้วยตัวแบ่งแรงดันและค่าชดเชย ได้แรงดันแบตจริง
 void loop() {
   uint32_t pinMv = readPinMv();
   float vbat = pinMv * DIVIDER * VBAT_GAIN / 1000.0f;
@@ -48,6 +50,7 @@ void loop() {
     refMs = millis();
   }
 
+  // พิมพ์แรงดัน, % แบตโดยประมาณ, การเปลี่ยนใน 30 วินาที และสถานะ ทุก 1 วินาที
   Serial.printf("pin = %lu mV  VBAT = %.2f V  ~%d %%  d30s = %+.3f V  [%s]\n",
                 (unsigned long)pinMv, vbat, percentOf(vbat), d30, stateText(vbat));
   delay(1000);

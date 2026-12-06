@@ -39,6 +39,7 @@ HOT_DAY_PROB = 0.10       # วันที่แอร์ไม่เย็น/
 SAMPLE_EVERY = 5          # gateway คำนวณ AI ถี่กว่านี้ แต่เก็บ dataset ทุก 5 นาทีพอ
 HORIZON = 60
 
+# ชื่อ feature 7 ตัว เรียงเหมือน ai_x ที่ gateway ส่งขึ้น Firebase
 FEATURES = ["mins_since_drink", "ml_last_hour", "ml_today", "room_t", "room_rh", "present", "sound_p2p"]
 
 
@@ -82,6 +83,7 @@ def simulate_day(rng, P, scale, record=True):
     noisy = busy & (rng.random(n) < 0.6) | (rng.random(n) < 0.05)   # ช่วงยุ่งมักมีเสียงคุย/ประชุมออนไลน์
     sound = np.where(noisy, rng.normal(380, 140, n), rng.normal(130, 45, n)).clip(20, 1500)
 
+    # อุณหภูมิ/ความชื้นของวันนี้ (บางวันสุ่มให้เป็นวันร้อน) แกว่งเล็กน้อยตลอดวัน
     hot = rng.random() < HOT_DAY_PROB
     t0 = rng.normal(ROOM_T_MEAN, ROOM_T_SD * 0.7) + (rng.uniform(2, 4) if hot else 0)
     temp = t0 + 0.6 * np.sin(np.arange(n) / n * math.pi) + rng.normal(0, 0.15, n)
@@ -163,11 +165,13 @@ def rows_for_day(rng, P, day, D, weight_noise=1.5):
     return rows, events
 
 
+# แปลงลำดับนาทีของวันเป็นเวลา HH:MM
 def hhmm(i):
     m = DAY_START + i
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
+# อ่านค่าจาก command line: จำนวนคน, จำนวนวัน, seed และโฟลเดอร์ปลายทาง
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--people", type=int, default=24)
@@ -178,6 +182,7 @@ def main():
     rng = np.random.default_rng(a.seed)
     os.makedirs(a.out, exist_ok=True)
 
+    # สุ่มคนแต่ละคน ปรับ scale ให้ดื่มใกล้เป้าของคนนั้น แล้วจำลองทีละวัน
     people, rows, events = [], [], []
     for pid in range(1, a.people + 1):
         P = make_person(rng, pid)
@@ -187,6 +192,7 @@ def main():
             r, e = rows_for_day(rng, P, d, simulate_day(rng, P, P["scale"]))
             rows += r; events += e
 
+    # เขียน list ของ dict ลงไฟล์ CSV
     def dump(name, data):
         path = os.path.join(a.out, name)
         with open(path, "w", newline="", encoding="utf-8") as f:
@@ -194,10 +200,12 @@ def main():
             w.writeheader(); w.writerows(data)
         print(f"เขียน {path}  ({len(data)} แถว)")
 
+    # บันทึก 3 ไฟล์: แถวทุก 5 นาที, การดื่มแต่ละครั้ง, ค่าประจำตัวของแต่ละคน
     dump("office_hydration_v1.csv", rows)
     dump("drinks_v1.csv", events)
     dump("people_v1.csv", people)
 
+    # สรุปยอดดื่มต่อวัน (median / IQR) และจำนวนครั้งต่อวัน
     per_day = {}
     for e in events: per_day[(e["person"], e["day"])] = per_day.get((e["person"], e["day"]), 0) + e["ml"]
     v = np.array(list(per_day.values())); n_ev = len(events) / max(len(per_day), 1)
@@ -205,5 +213,6 @@ def main():
           f" {n_ev:.1f} ครั้ง/วัน, ครั้งละเฉลี่ย {np.mean([e['ml'] for e in events]):.0f} ml")
 
 
+# รันเมื่อเรียกไฟล์นี้โดยตรง
 if __name__ == "__main__":
     main()

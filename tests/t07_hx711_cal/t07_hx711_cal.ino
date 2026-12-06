@@ -16,6 +16,7 @@ void saveCal(float factor) {
   Serial.printf("เซฟลง %s แล้ว: %.2f\n", CAL_FILE, factor);
 }
 
+// เริ่ม Serial, ระบบไฟล์ (ไว้บันทึก CAL_FACTOR) และตาชั่ง
 void setup() {
   Serial.begin(115200);
   if (!LittleFS.begin(true)) Serial.println("LittleFS mount ไม่สำเร็จ");

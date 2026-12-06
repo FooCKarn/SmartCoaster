@@ -43,8 +43,10 @@ static const char WRONG_ROOT[] =
   "emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=\n"
   "-----END CERTIFICATE-----\n";
 
+// host ที่ gateway ต้องคุยด้วย: Firebase DB, Firebase Auth (2 ตัว) และ LINE
 const char *HOSTS[] = {DB_HOST, "identitytoolkit.googleapis.com", "securetoken.googleapis.com", "api.line.me"};
 
+// ลองต่อ HTTPS ไป host ด้วย root CA ที่ให้ แล้วพิมพ์ผล (ไม่ผ่านพิมพ์สาเหตุ)
 bool tryHost(const char *host, const char *ca) {
   WiFiClientSecure c;
   c.setCACert(ca);
@@ -65,13 +67,16 @@ void setup() {
   struct tm t; getLocalTime(&t, 10000);   // บางเวอร์ชันตรวจวันหมดอายุ cert ต้องมีเวลาจริงก่อน
   Serial.printf("\nWiFi OK, time %04d-%02d-%02d\n", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
 
+  // ทดสอบ 1: ใช้ root CA ที่ถูกต้อง ต้องต่อได้ทุก host
   Serial.println("\n[1] ใช้ root_ca.h (ต้อง OK ทุกบรรทัด)");
   int ok = 0;
   for (const char *h : HOSTS) ok += tryHost(h, ROOT_CA_BUNDLE);
   Serial.printf("ผ่าน %d/%d\n", ok, (int)(sizeof(HOSTS) / sizeof(HOSTS[0])));
 
+  // ทดสอบ 2: ใช้ root CA ผิด ต้องต่อไม่ได้ (พิสูจน์ว่าตรวจ cert จริง)
   Serial.println("\n[2] ใช้ root ผิด (ต้อง FAIL = ESP32 ตรวจ cert จริง ไม่ยอมคุยกับ cert ที่ไม่น่าเชื่อถือ)");
   tryHost(DB_HOST, WRONG_ROOT);
 }
 
+// ทดสอบครั้งเดียวใน setup จึงไม่มีอะไรใน loop
 void loop() {}

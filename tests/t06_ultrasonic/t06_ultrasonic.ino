@@ -11,12 +11,14 @@ float readCm() {
   return us * 0.0343f / 2.0f;
 }
 
+// เริ่ม Serial และตั้งขา TRIG เป็น output, ECHO เป็น input
 void setup() {
   Serial.begin(115200);
   pinMode(TRIG, OUTPUT);
   pinMode(ECHO, INPUT);
 }
 
+// วัดระยะทุก 0.2 วินาที (ไม่มี echo = timeout)
 void loop() {
   float d = readCm();
   if (d < 0) Serial.println("no echo (timeout)");

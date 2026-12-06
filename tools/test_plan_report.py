@@ -39,14 +39,17 @@ def read_rows(path):
     raise SystemExit(f"อ่าน {path} ไม่ได้ (ให้เซฟเป็น CSV UTF-8)")
 
 
+# แปลงค่าในคอลัมน์ result เป็น pass / fail / partial / todo
 def result_key(v):
     return RESULT.get((v or "").strip().lower(), "todo")
 
 
+# escape ข้อความให้ปลอดภัยใน HTML และแปลงขึ้นบรรทัดเป็น <br>
 def cell(text):
     return html.escape((text or "").strip()).replace("\n", "<br>")
 
 
+# สร้างหน้า HTML: นับผลแยกหมวด แล้วทำตารางของแต่ละหมวด
 def build(rows, src):
     count = OrderedDict((c, {"pass": 0, "fail": 0, "partial": 0, "todo": 0}) for c in CATS)
     for r in rows:
@@ -96,6 +99,7 @@ def build(rows, src):
     out.append("<p class='muted'>เวลาในขั้นตอนอ้างอิง VIDEO_MODE 1 ตามที่ระบุในคอลัมน์ \"เตรียม\" "
                "(ไม่ดื่ม 1 นาที = ยกธง, ยกแก้วค้างได้ 30 วิ, อุ่นเครื่อง 30 วิ) ทดสอบเสร็จตั้งกลับเป็น 0</p>")
 
+    # ตารางของแต่ละหมวด (ข้ามหมวดที่ไม่มีกรณี)
     for c in count:
         rs = [r for r in rows if r["category"] == c]
         if not rs:
@@ -105,6 +109,7 @@ def build(rows, src):
                    "<col class='c-exp'><col class='c-act'><col><col class='c-ev'></colgroup>"
                    "<tr><th>ID</th><th>กรณี</th><th>เตรียม</th><th>ขั้นตอน</th><th>ผลที่คาด</th>"
                    "<th>ผลจริง</th><th>ผ่านไหม</th><th>หลักฐาน / ผู้ทดสอบ</th></tr>")
+        # แถวละ 1 กรณี พร้อมป้ายผล และรวมหลักฐาน / ผู้ทดสอบ / หมายเหตุไว้คอลัมน์สุดท้าย
         for r in rs:
             k = result_key(r.get("result"))
             extra = "<br>".join(x for x in (cell(r.get("evidence")), cell(r.get("tester_date")), cell(r.get("note"))) if x)
@@ -117,6 +122,7 @@ def build(rows, src):
     return "\n".join(out), tot
 
 
+# อ่าน CSV แล้วเขียน HTML พร้อมพิมพ์สรุปจำนวนผ่าน/ไม่ผ่าน
 def main():
     ap = argparse.ArgumentParser(description="แปลง test plan CSV เป็น HTML (T09)")
     ap.add_argument("csv", nargs="?", default="tests/plan/t09_test_plan.csv")
@@ -130,5 +136,6 @@ def main():
           f"ยังไม่ทดสอบ {tot['todo']} → {a.out}")
 
 
+# รันเมื่อเรียกไฟล์นี้โดยตรง
 if __name__ == "__main__":
     main()

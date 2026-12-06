@@ -22,11 +22,13 @@
 #include <Preferences.h>
 #include <Wire.h>
 
+// ขา LED, ขาวัดแรงดัน (ผ่านตัวแบ่ง 2:1), ช่อง Wi-Fi และเวลาต่อขั้น
 const int LED = 2;
 const int VSENSE_PIN = 34;
 const float DIVIDER = 2.0f;
 const uint8_t WIFI_CHANNEL = 4;
 const uint32_t STEP_MS = 5000;
+// ชื่อของแต่ละขั้น เรียงจากกินไฟน้อยไปมาก
 const int NSTEP = 9;
 const char *STEP_NAME[NSTEP + 1] = {
   "-",
@@ -40,12 +42,14 @@ const char *STEP_NAME[NSTEP + 1] = {
   "8 ส่ง ESP-NOW รัว ที่ 13 dBm",
   "9 ส่ง ESP-NOW รัว ที่ 20 dBm (เต็มกำลัง)",
 };
+// MAC broadcast สำหรับส่ง ESP-NOW ทดสอบ
 const uint8_t BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 const uint8_t INA_ADDR = 0x40;            // A0/A1 ไม่ต่อ
 bool haveIna = false;
 uint32_t inaMinMv[NSTEP + 2], inaMaxMa[NSTEP + 2];
 
+// ที่เก็บผลใน flash, ขั้นปัจจุบัน และค่าต่ำสุด/สูงสุดของแต่ละขั้น
 Preferences log_;
 int step = 0;
 uint32_t minMv[NSTEP + 1], maxMv[NSTEP + 1];
@@ -76,10 +80,12 @@ uint32_t readMv() {                       // อ่านเร็ว (ไม่
   return analogReadMilliVolts(VSENSE_PIN) * DIVIDER;
 }
 
+// กะพริบ LED n ครั้ง บอกว่าอยู่ขั้นไหน
 void blinkN(int n) {
   for (int i = 0; i < n; i++) { digitalWrite(LED, HIGH); delay(120); digitalWrite(LED, LOW); delay(180); }
 }
 
+// พิมพ์ผลรอบก่อนจาก flash: สาเหตุรีเซ็ต, ค่าแต่ละขั้นที่ผ่าน และขั้นที่ไปไม่รอด
 void printPrevious(esp_reset_reason_t reason) {
   uint8_t reached = log_.getUChar("step", 0);
   bool done = log_.getBool("done", false);
@@ -90,6 +96,7 @@ void printPrevious(esp_reset_reason_t reason) {
                 reason == ESP_RST_POWERON ? "POWERON (เพิ่งจ่ายไฟ)" :
                 reason == ESP_RST_EXT ? "EXT (ปุ่ม EN/เปิด Serial)" : "อื่นๆ");
   if (reached == 0) { Serial.println("ยังไม่มีข้อมูล (รันครั้งแรก หรือเพิ่งล้าง)"); }
+  // ค่าแรงดันต่ำสุด/สูงสุดของแต่ละขั้น (และค่าจาก INA219 ถ้ามี)
   for (int s = 1; s <= reached && s <= NSTEP; s++) {
     char k1[8], k2[8];
     snprintf(k1, sizeof k1, "mn%d", s); snprintf(k2, sizeof k2, "mx%d", s);
@@ -102,6 +109,7 @@ void printPrevious(esp_reset_reason_t reason) {
                     (unsigned long)log_.getUInt(k3, 0), (unsigned long)log_.getUInt(k4, 0));
     Serial.println();
   }
+  // สรุปว่าผ่านครบหรือตายที่ขั้นไหน
   if (reached > 0) {
     if (done) Serial.println("=> ผ่านครบทุกขั้น ไฟพอ");
     else Serial.printf("=> ไปไม่รอดที่ขั้น %s\n", STEP_NAME[reached]);
@@ -110,6 +118,7 @@ void printPrevious(esp_reset_reason_t reason) {
   Serial.println("==========================  (ส่ง c = ล้าง log)");
 }
 
+// บันทึกค่าต่ำสุด/สูงสุดของขั้นปัจจุบันลง flash (ไม่มีค่าให้เก็บ 0)
 void saveStep() {
   char k1[8], k2[8];
   snprintf(k1, sizeof k1, "mn%d", step); snprintf(k2, sizeof k2, "mx%d", step);
@@ -202,8 +211,10 @@ void loop() {
     delay(2);
   }
 
+  // บันทึกผลทุก 0.5 วินาที เผื่อไฟตกกลางขั้น
   if (millis() - lastSave >= 500) { lastSave = millis(); saveStep(); }
 
+  // ครบเวลาของขั้น: บันทึก พิมพ์ผล แล้วไปขั้นถัดไป (ขั้นสุดท้าย = ผ่านครบ)
   if (step <= NSTEP && millis() - stepStart >= STEP_MS) {
     saveStep();
     Serial.printf("   D34 ต่ำสุด %lu mV  สูงสุด %lu mV", (unsigned long)minMv[step], (unsigned long)maxMv[step]);

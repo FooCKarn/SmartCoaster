@@ -15,14 +15,17 @@ RIGHT_PINS = ["D23", "D22", "TX0", "RX0", "D21", "D19", "D18", "D5", "TX2", "RX2
 GPIO = {"VP": "GPIO36", "VN": "GPIO39", "TX0": "GPIO1", "RX0": "GPIO3", "TX2": "GPIO17", "RX2": "GPIO16"}
 
 
+# escape ข้อความให้ใส่ใน SVG ได้ปลอดภัย
 def esc(s):
     return html.escape(str(s))
 
 
+# ตัวช่วยสร้างไฟล์ SVG: เก็บ element เป็นข้อความแล้วรวมตอนบันทึก
 class SVG:
     def __init__(self, w, h):
         self.w, self.h, self.o = w, h, []
 
+    # เพิ่ม element 1 ชิ้น
     def add(self, s):
         self.o.append(s)
 
@@ -34,6 +37,7 @@ class SVG:
         d = f' stroke-dasharray="{dash}"' if dash else ""
         self.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{d}/>')
 
+    # วาดเส้นสายไฟผ่านจุดที่กำหนด (dash = เส้นประ)
     def line(self, pts, color, sw=3, dash=None):
         d = f' stroke-dasharray="{dash}"' if dash else ""
         p = " ".join(f"{x},{y}" for x, y in pts)
@@ -174,6 +178,7 @@ def esp32(svg, top, used, title):
     return pts, y0, top + h
 
 
+# วาดคำอธิบายสีสาย
 def legend(svg, x, y, items):
     svg.text(x, y, "สีสาย", 14, "start", 700)
     for i, (lab, col, dash) in enumerate(items):
@@ -448,6 +453,7 @@ def gateway(v2=False):
     return s
 
 
+# หมายเหตุท้ายรูปวงจร gateway (v2 = DHT11) และ v1 (LDR)
 V2_NOTES = [
         "1) KY-038 และ DHT11 เลี้ยงด้วย 3V3 · KY-038 ถ้าเลี้ยง 5V ขา AO จะเกิน 3.3 V และทำ ADC เสียได้",
         "2) KY-038 AO อยู่บน ADC1 (GPIO35) เพราะ ADC2 ใช้ไม่ได้ตอนเปิด Wi-Fi · GPIO35 เป็น input-only ไม่มี pull-up ภายใน",
@@ -469,6 +475,7 @@ V1_NOTES = [
 ]
 
 
+# รันเป็นสคริปต์: สร้างรูปวงจร node และ gateway ทั้ง 2 แบบลงโฟลเดอร์ที่ระบุ
 if __name__ == "__main__":
     import sys
     out = sys.argv[1]

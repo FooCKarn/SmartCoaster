@@ -89,6 +89,7 @@ def simulate(days=60, seed=1):
                     drinks[m] = rng.uniform(40, 120)
                     since = 0
 
+        # ไล่ทีละนาที: จับเวลาตั้งแต่ดื่มครั้งล่าสุด และยอดสะสมวันนี้
         since = 120.0
         today = 0.0
         hist = []
@@ -97,11 +98,14 @@ def simulate(days=60, seed=1):
                 since = 0; today += drinks[m]; hist.append((m, drinks[m]))
             else:
                 since += 1
+            # เก็บตัวอย่างทุก 5 นาที (ข้ามช่วงท้ายที่ไม่มีข้อมูลอนาคตครบ 60 นาที)
             if m % 5 or m + HORIZON_MIN >= minutes:
                 continue
+            # feature: ยอดชั่วโมงที่ผ่านมา, มีคนในรอบ 5 นาทีไหม และค่าอื่นๆ ตามลำดับ FEATURES
             last_hour = sum(a for (tm, a) in hist if m - tm < 60)
             pres = 1.0 if present[max(0, m - 5):m + 1].any() else 0.0
             X.append([min(since, 240), last_hour, today, temp[m], rh[m], pres, max(sound[m], 0)])
+            # label = 1 ถ้าชั่วโมงถัดไปดื่มน้อยกว่าที่ควร
             future = drinks[m + 1:m + 1 + HORIZON_MIN].sum()
             y.append(1.0 if future < need_ml(temp[m]) else 0.0)
             T.append(d * 1440 + m)
@@ -179,13 +183,16 @@ def fit_logreg(X, y, l2=1e-2, lr=0.2, epochs=3000):
     return mean, std, w, b
 
 
+# คำนวณความน่าจะเป็นจากโมเดล: sigmoid(((X - mean) / std) · w + b)
 def predict(model, X):
     mean, std, w, b = model
     return 1 / (1 + np.exp(-(((X - mean) / std) @ w + b)))
 
 
+# พิมพ์ accuracy / precision / recall / F1 และ confusion matrix ที่ threshold thr
 def report(name, y, p, thr=0.5):
     yhat = p >= thr
+    # นับ TP / TN / FP / FN
     tp = int(((yhat == 1) & (y == 1)).sum()); tn = int(((yhat == 0) & (y == 0)).sum())
     fp = int(((yhat == 1) & (y == 0)).sum()); fn = int(((yhat == 0) & (y == 1)).sum())
     acc = (tp + tn) / max(len(y), 1)
@@ -206,12 +213,16 @@ def write_header(model, path, source, n_train, test_acc):
 #pragma once
 #include <math.h>
 
+// จำนวนและชื่อ feature ที่โมเดลใช้ (ลำดับต้องตรงกับตอนเทรน)
 #define AI_N_FEATURES {len(FEATURES)}
 static const char *const AI_FEATURE_NAMES[AI_N_FEATURES] = {{{names}}};
+// ค่าเฉลี่ยและส่วนเบี่ยงเบนมาตรฐาน ใช้ปรับ feature ให้เป็นสเกลเดียวกัน (x - mean) / std
 static const float AI_MEAN[AI_N_FEATURES] = {{{arr(mean)}}};
 static const float AI_STD[AI_N_FEATURES]  = {{{arr(std)}}};
+// น้ำหนักและ bias ของ logistic regression: p = sigmoid(Σ w·x + b)
 static const float AI_W[AI_N_FEATURES]    = {{{arr(w)}}};
 static const float AI_B = {b:.6g}f;
+// ชื่อชุดข้อมูลที่ใช้เทรน
 static const char *const AI_TRAINED_ON = "{source}";
 
 // คืนค่าความเสี่ยง 0..1 (x ต้องเรียงตาม AI_FEATURE_NAMES)
@@ -226,6 +237,7 @@ static inline float aiPredict(const float *x) {{
     print(f"\nเขียน {path} แล้ว → อัปโหลด gateway ใหม่")
 
 
+# อ่านตัวเลือก: แหล่งข้อมูล (--csv / --firebase / --synthetic), จำนวนวัน, ไฟล์ปลายทาง
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--synthetic", action="store_true", help="ใช้ข้อมูลจำลอง")
@@ -239,6 +251,7 @@ def main():
     if not a.synthetic and not a.firebase and not a.csv:
         ap.error("เลือก --csv <dataset.csv>, --synthetic หรือ --firebase <export.json>")
 
+    # รวมข้อมูลจากทุกแหล่งที่เลือกเป็นชุดเดียว
     parts, source = [], []
     if a.csv:
         parts.append(load_csv(a.csv)); source.append(os.path.basename(a.csv))
@@ -258,17 +271,20 @@ def main():
     Xtr, ytr, Xte, yte = X[:cut], y[:cut], X[cut:], y[cut:]
     print(f"ตัวอย่างทั้งหมด {len(y)} (train {len(ytr)} / test {len(yte)}), สัดส่วน 'ดื่มไม่พอ' = {y.mean():.2f}")
 
+    # เทรนแล้ววัดผลบนชุด test เทียบกับวิธีง่ายๆ 2 แบบ (baseline)
     model = fit_logreg(Xtr, ytr)
     print("\nผลบนชุด test:")
     acc = report("logistic regression (AI)", yte, predict(model, Xte))
     report("เดาค่าที่พบบ่อยสุดเสมอ", yte, np.full(len(yte), float(ytr.mean() >= 0.5)))
     report("กฎเดิม: ไม่ดื่ม > 45 นาที", yte, (Xte[:, 0] > 45).astype(float))
 
+    # พิมพ์น้ำหนักของแต่ละ feature (เรียงจากผลมากไปน้อย) แล้วเขียน gateway/ai_model.h
     print("\nน้ำหนักของแต่ละ feature (หลัง standardize, + = เพิ่มความเสี่ยง):")
     for n, wi in sorted(zip(FEATURES, model[2]), key=lambda t: -abs(t[1])):
         print(f"  {n:<18} {wi:+.3f}")
     write_header(model, os.path.normpath(a.out), " + ".join(source), len(ytr), acc)
 
 
+# รันเมื่อเรียกไฟล์นี้โดยตรง
 if __name__ == "__main__":
     main()

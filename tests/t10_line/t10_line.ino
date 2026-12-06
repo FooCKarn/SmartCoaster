@@ -5,8 +5,10 @@
 #include "secrets.h"     // WIFI_SSID, WIFI_PASS, LINE_TOKEN
 #include "line_push.h"
 
+// เวลาที่ส่ง LINE สำเร็จครั้งล่าสุด (กันส่งถี่เกิน)
 uint32_t lastSendMs = 0;
 
+// ต่อ Wi-Fi รอสูงสุด 20 วินาที แล้วพิมพ์ช่องสัญญาณและ IP (ESP32 ใช้ได้แค่ 2.4 GHz)
 void connectWifi() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -25,6 +27,7 @@ void connectWifi() {
   }
 }
 
+// เริ่ม Serial, ต่อ Wi-Fi แล้วบอกคำสั่งที่ใช้ได้
 void setup() {
   Serial.begin(115200);
   delay(500);
@@ -33,6 +36,7 @@ void setup() {
   Serial.println("(broadcasts may use the channel's message quota)");
 }
 
+// รอคำสั่งทาง Serial: s = ส่งข้อความทดสอบ (เว้น 5 วินาที), q = ดูโควตาที่ใช้เดือนนี้
 void loop() {
   if (Serial.available()) {
     char c = Serial.read();
@@ -50,6 +54,7 @@ void loop() {
       }
     }
 
+    // q = ถามจำนวนข้อความที่ใช้ไปเดือนนี้
     if (c == 'q') {
       Serial.printf("Messages used this month: %d\n", lineConsumption(LINE_TOKEN));
     }

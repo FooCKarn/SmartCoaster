@@ -21,6 +21,7 @@ def base(title, sub, used, board, usb_text="เสียบ USB เข้าค�
     return s, pts, (lambda i: y0 + i * P), bot
 
 
+# ปิดท้ายรูป: กล่องเช็กลิสต์ (ต่อสาย / ผลที่ควรเห็น / ข้อควรระวัง) แล้วปรับความสูงภาพให้พอดี
 def finish(s, bot, wires, expect, extra=None, expect_title="ผลที่ควรเห็นใน Serial Monitor (115200)"):
     lines = ["▸ ต่อสาย"] + [f"   {i+1}) {w}" for i, w in enumerate(wires)]
     lines += [f"▸ {expect_title}"] + [f"   • {e}" for e in expect]
@@ -51,6 +52,7 @@ def to_right_pin_under(s, src, pin_pt, xr, yb, xr2, color):
     s.line([(x, y), (xr, y), (xr, yb), (xr2, yb), (xr2, py), (px, py)], color)
 
 
+# วาดสายสัญญาณ 1 เส้น พร้อมป้ายชื่อตรงกลาง
 def sig(s, a, b, color, label):
     s.line([a, b], color)
     s.wire_label((a[0] + b[0]) / 2, a[1], label, color)
@@ -494,6 +496,7 @@ def t14():
                   expect_title="ขั้นตอนทดสอบ")
 
 
+# รันเป็นสคริปต์: สร้างรูปวงจรทดสอบทุกตัวลงโฟลเดอร์ที่ระบุ
 if __name__ == "__main__":
     out = sys.argv[1]
     for name, fn in [("t01-blink", t01), ("t02-dht11", t02), ("t03-pir", t03), ("t04-sound", t04),

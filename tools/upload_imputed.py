@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+# อ่าน DB_URL และข้อมูลล็อกอินจาก gateway/secrets.h
 SECRETS = Path(__file__).resolve().parent.parent / "gateway" / "secrets.h"
 
 
@@ -26,6 +27,7 @@ def define(src, name):
     return m.group(1) if m else ""
 
 
+# ส่งคำขอ HTTP แบบ JSON ไปที่ Firebase แล้วคืนผลเป็น object
 def http(method, url, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
@@ -43,6 +45,7 @@ def auth_param(src):
     return define(src, "DB_AUTH")
 
 
+# ตัวเลือก: ไฟล์ JSON, ขนาด batch, --dry-run (ดูอย่างเดียว), --undo (ลบที่เคยอัป)
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("imputed_json")
@@ -51,6 +54,7 @@ def main():
     ap.add_argument("--undo", action="store_true")
     a = ap.parse_args()
 
+    # อ่านแถวที่เติมแล้วพิมพ์สรุปช่วงเวลา
     rows = json.load(open(a.imputed_json, encoding="utf-8")).get("readings_imputed") or {}
     if not rows:
         sys.exit("ไม่มีแถวใน readings_imputed")
@@ -59,11 +63,13 @@ def main():
     if a.dry_run:
         return
 
+    # สร้าง URL ของฐานข้อมูล (แนบ token ถ้ามี)
     src = SECRETS.read_text(encoding="utf-8")
     base = define(src, "DB_URL").rstrip("/")
     tok = auth_param(src)
     url = f"{base}/.json" + (f"?auth={urllib.parse.quote(tok)}" if tok else "")
 
+    # ส่ง PATCH ทีละ batch (--undo ส่ง null เพื่อลบ)
     items = sorted(rows.items())
     for i in range(0, len(items), a.batch):
         body = {f"readings/{k}": (None if a.undo else v) for k, v in items[i:i + a.batch]}
@@ -72,5 +78,6 @@ def main():
     print("เสร็จ")
 
 
+# รันเมื่อเรียกไฟล์นี้โดยตรง
 if __name__ == "__main__":
     main()

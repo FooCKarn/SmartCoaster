@@ -21,8 +21,10 @@ struct DrinkConfig {
   float sipMinG     = 5;     // เห็นการยกแก้วแล้ววางกลับ + ลดอย่างน้อยเท่านี้ = จิบหนึ่งครั้ง (แม้ < drinkMinG)
 };
 
+// เหตุการณ์ที่ตัวตรวจจับการดื่มส่งออกมา
 enum DrinkEvent { EV_NONE = 0, EV_DRINK, EV_REFILL, EV_CUP_LIFTED, EV_CUP_PLACED, EV_CUP_CHANGED, EV_CUP_BACK };
 
+// แปลงเหตุการณ์เป็นชื่อสั้นสำหรับ log / Firebase
 static inline const char *drinkEventName(DrinkEvent e) {
   switch (e) {
     case EV_DRINK:       return "drink";
@@ -35,6 +37,7 @@ static inline const char *drinkEventName(DrinkEvent e) {
   }
 }
 
+// ตัวตรวจจับการดื่มจากน้ำหนักแก้วที่อ่านได้ต่อเนื่อง
 class DrinkDetector {
  public:
   DrinkConfig cfg;
@@ -51,6 +54,7 @@ class DrinkDetector {
       return was ? EV_CUP_LIFTED : EV_NONE;
     }
 
+    // ถ้าเดิมไม่มีแก้ว แปลว่าเพิ่งวางแก้ว → เริ่มนับค่าที่นิ่งใหม่
     DrinkEvent ev = EV_NONE;
     if (!present_) { present_ = true; run_ = 0; last_ = NAN; ev = EV_CUP_PLACED; }
 
@@ -92,6 +96,7 @@ class DrinkDetector {
     return ev;
   }
 
+  // ดูสถานะ: มีแก้วอยู่ไหม และน้ำหนักอ้างอิงล่าสุด
   bool  cupPresent() const { return present_; }
   float refWeight()  const { return ref_; }
 

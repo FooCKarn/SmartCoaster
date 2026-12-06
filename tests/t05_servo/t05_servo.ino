@@ -3,6 +3,7 @@ const int SERVO_PIN = 18;
 const int STOP_BTN  = 33;
 volatile bool estop = false;
 
+// interrupt ของปุ่มหยุดฉุกเฉิน: ตั้งธง estop
 void IRAM_ATTR onStop() { estop = true; }
 
 void servoWriteUs(int us) {                      // 500–2400 µs

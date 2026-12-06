@@ -14,10 +14,12 @@
 #include <ESPmDNS.h>
 #include "ota_debug.h"     // log ช่วยหาสาเหตุ OTA ล้ม (คำสั่ง Serial: o, P<ip>:<port>)
 
+// ชื่อเครื่องที่ขึ้นใน Arduino IDE ตอนเลือกพอร์ต OTA
 #ifndef OTA_HOSTNAME
 #define OTA_HOSTNAME "smartcoaster-gw"
 #endif
 
+// ถ้าไม่ตั้งรหัส OTA ใน secrets.h จะปิด OTA ไว้เพื่อความปลอดภัย
 #ifndef OTA_PASSWORD
 #warning "ยังไม่มี OTA_PASSWORD ใน secrets.h → ปิด OTA (ดู secrets.example.h)"
 #define OTA_PASSWORD ""

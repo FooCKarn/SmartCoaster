@@ -8,6 +8,7 @@ void IRAM_ATTR onMotion() {          // ISR: สั้นที่สุด ห�
   motionCount++;
 }
 
+// ตั้งขา PIR ให้เรียก onMotion ตอนสัญญาณขึ้น (RISING) แล้วรอเซนเซอร์อุ่นเครื่อง 60 วินาที
 void setup() {
   Serial.begin(115200);
   pinMode(PIR_PIN, INPUT);

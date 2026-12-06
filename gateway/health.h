@@ -12,6 +12,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
+// ป้ายเวอร์ชัน firmware ที่ส่งขึ้น /status และ /logs
 #define GW_FW_TAG "2026-12-05-hardening"
 
 struct LogItem {
@@ -35,14 +36,17 @@ RTC_NOINIT_ATTR RtcTail rtcTail;
 const uint32_t RTC_TAIL_MAGIC = 0x5C0A57E2;
 portMUX_TYPE rtcTailMux = portMUX_INITIALIZER_UNLOCKED;
 
+// เพิ่มข้อความลงบัฟเฟอร์ใน RTC memory (รอดจากการรีเซ็ตแบบไม่ดับไฟ) ไว้ดูหลังบูต
 void rtcTailAdd(const char *s) {
   char tmp[RTC_TAIL_LEN];
   snprintf(tmp, sizeof(tmp), "[%lus] %s", (unsigned long)(millis() / 1000), s);
+  // ล็อกกัน task อื่นเขียนพร้อมกัน; ถ้าบัฟเฟอร์เสียหรือยังไม่เคยใช้ให้ล้างใหม่
   portENTER_CRITICAL(&rtcTailMux);
   if (rtcTail.magic != RTC_TAIL_MAGIC || rtcTail.head >= RTC_TAIL_N || rtcTail.count > RTC_TAIL_N) {
     memset(&rtcTail, 0, sizeof(rtcTail));
     rtcTail.magic = RTC_TAIL_MAGIC;
   }
+  // เขียนบรรทัดใหม่ทับช่องเก่าสุดแบบวน
   memcpy(rtcTail.line[rtcTail.head], tmp, RTC_TAIL_LEN);
   rtcTail.line[rtcTail.head][RTC_TAIL_LEN - 1] = 0;
   rtcTail.head = (rtcTail.head + 1) % RTC_TAIL_N;
@@ -70,6 +74,7 @@ void rtcTailReport(int maxLines) {
   rtcTail.magic = RTC_TAIL_MAGIC;
 }
 
+// พิมพ์ log ทาง Serial, เก็บลง RTC (ถ้าต้องการ) และใส่คิวรอส่งขึ้น Firebase /logs
 void gwLogRaw(char lvl, const char *msg, bool toRtc) {
   Serial.printf("[LOG %c] %s\n", lvl, msg);
   if (toRtc) rtcTailAdd(msg);
@@ -81,6 +86,7 @@ void gwLogRaw(char lvl, const char *msg, bool toRtc) {
   if (xQueueSend(logQueue, &it, 0) != pdTRUE) logDropped = logDropped + 1;
 }
 
+// log แบบ printf: จัดรูปข้อความแล้วส่งต่อให้ gwLogRaw
 void gwLog(char lvl, const char *fmt, ...) {
   char m[sizeof(LogItem::msg)];
   va_list ap; va_start(ap, fmt); vsnprintf(m, sizeof(m), fmt, ap); va_end(ap);

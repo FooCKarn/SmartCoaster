@@ -31,6 +31,7 @@ int percentOf(float v) {          // % โดยประมาณของ Li-i
   return 100;
 }
 
+// แปลแรงดันแบตเป็นสถานะ พร้อมคำใบ้เวลาค่าผิดปกติ
 const char *stateText(float v) {
   if (v < 0.5f)  return "ไม่มีแรงดัน - เช็คสาย B+ / B− / ตัวต้านทานตัวบน";
   if (v < 2.8f)  return "ต่ำมาก - แบตหมดลึก ห้ามใช้ต่อ";
@@ -65,20 +66,25 @@ void setup() {
   Serial.println("ส่ง g<ค่ามัลติมิเตอร์> เพื่อปรับค่า · ส่ง r เพื่อล้างสถิติ");
 }
 
+// รับคำสั่ง Serial ก่อน
 void loop() {
   handleSerial();
 
+  // อ่านแรงดันที่ขา แล้วคูณกลับเป็นแรงดันแบตจริง
   uint32_t pinMv = readPinMv();
   float vbat = pinMv * DIVIDER * vbatGain / 1000.0f;
 
+  // เก็บค่าต่ำสุด / สูงสุด / ผลรวม ในหน้าต่าง 10 วินาที
   if (vbat < wMin) wMin = vbat;
   if (vbat > wMax) wMax = vbat;
   wSum += vbat;
   wN++;
 
+  // พิมพ์ค่าทุกวินาที
   Serial.printf("pin = %lu mV  VBAT = %.3f V  ~%d %%  [%s]\n",
                 (unsigned long)pinMv, vbat, percentOf(vbat), stateText(vbat));
 
+  // ครบหน้าต่าง: สรุป min / max / เฉลี่ย และดูว่าแกว่งเกิน 30 mV ไหม แล้วเริ่มนับใหม่
   if (wN >= WINDOW) {
     float spreadMv = (wMax - wMin) * 1000.0f;
     Serial.printf("--- 10 s: min = %.3f  max = %.3f  avg = %.3f V  แกว่ง = %.0f mV %s\n",

@@ -26,6 +26,7 @@ static uint32_t otaDbgFails        = 0;   // ล้มเหลวกี่ค�
 static int      otaDbgLastErr      = -1;
 static IPAddress otaDbgLastIp;
 
+// แปลงสาเหตุการรีเซ็ตเป็นข้อความอ่านง่าย
 static const char *otaDbgResetText(esp_reset_reason_t r) {
   switch (r) {
     case ESP_RST_POWERON:  return "POWERON (เพิ่งจ่ายไฟ)";
@@ -41,6 +42,7 @@ static const char *otaDbgResetText(esp_reset_reason_t r) {
   }
 }
 
+// แปลงสถานะ Wi-Fi เป็นข้อความ พร้อมคำใบ้สาเหตุ
 static const char *otaDbgWifiText(wl_status_t s) {
   switch (s) {
     case WL_CONNECTED:      return "CONNECTED";
@@ -82,6 +84,7 @@ static void otaDbgNoteHandle() {
   otaDbgHandleCount++;
 }
 
+// พิมพ์สถานะ Wi-Fi, heap, uptime และสถิติการเรียก OTA handle()
 static void otaDbgPrintStatus(const char *host) {
   wl_status_t ws = WiFi.status();
   Serial.printf("[OTA-DBG] %s WiFi=%s IP=%s GW=%s RSSI=%d ch=%d heap=%lu (ต่ำสุด %lu) uptime=%lus\n",
@@ -115,12 +118,14 @@ static void otaDbgTick(const char *host) {
   }
 }
 
+// เรียกตอน OTA เริ่ม: จดเวลาเริ่มไว้คำนวณว่าล้มหลังเริ่มกี่ ms
 static void otaDbgOnStart() {
   otaDbgStartMs = millis();
   Serial.printf("[OTA-DBG] ขั้น 1-2 ผ่าน (รหัสถูก + จองพื้นที่ flash ได้) heap=%lu RSSI=%d → กำลังต่อ TCP กลับไปหาคอม...\n",
                 (unsigned long)ESP.getFreeHeap(), (int)WiFi.RSSI());
 }
 
+// เรียกตอน OTA ล้มเหลว: นับครั้ง เก็บ error แล้วพิมพ์คำแนะนำตามชนิด error
 static void otaDbgOnError(int e) {
   otaDbgFails++;
   otaDbgLastErr = e;
@@ -128,6 +133,7 @@ static void otaDbgOnError(int e) {
                 e, otaDbgStartMs ? (unsigned long)(millis() - otaDbgStartMs) : 0UL,
                 Update.errorString(), (unsigned long)ESP.getFreeHeap(), (int)WiFi.RSSI(),
                 otaDbgWifiText(WiFi.status()));
+  // อธิบายสาเหตุที่น่าจะเป็นของ error แต่ละแบบ
   switch (e) {
     case OTA_BEGIN_ERROR:
       Serial.println("[OTA-DBG] → บอร์ดจองพื้นที่ไม่ได้: ดูบรรทัด \"ช่องถัดไปสำหรับ OTA\" ตอนบูต (Partition Scheme / ขนาดโค้ด)");

@@ -27,6 +27,7 @@ let serverTimeOffsetMs = 0;
 const serverNow = () => Date.now() + serverTimeOffsetMs;
 
 
+// แปลงช่วงเวลา (ms) เป็นข้อความสั้น เช่น 45s, 12m, 2h 5m
 function formatElapsed(ms) {
   const sec = Math.max(1, Math.floor(ms / 1000));
   if (sec < 60) return `${sec}s`;
@@ -53,9 +54,11 @@ function setSensorBadge(badgeId, cardId, isOnline) {
   }
 }
 
+// อัปเดตป้ายสถานะของเซนเซอร์แต่ละตัว (เฉพาะหน้า Sensors)
 function updatePerSensorStatuses(v, deviceOnline) {
   if (currentPage !== "sensors") return;
 
+  // อุปกรณ์ออฟไลน์หรือยังไม่มีข้อมูล → ทุกเซนเซอร์ขึ้น Offline
   if (!deviceOnline || !v) {
     setSensorBadge("st-hx711", null, false);
     setSensorBadge("st-hcsr04", "card-hcsr04", false);
@@ -67,6 +70,7 @@ function updatePerSensorStatuses(v, deviceOnline) {
     return;
   }
 
+  // เช็กว่าแต่ละเซนเซอร์ส่งค่าที่ใช้ได้มาหรือไม่
   const hx711Ok = typeof v.weight_g === "number" && !Number.isNaN(v.weight_g);
   const hcsr04Ok = typeof v.dist_cm === "number" && !Number.isNaN(v.dist_cm);
   const tempOk = typeof v.room_t === "number" && !Number.isNaN(v.room_t) && v.room_t > 0;
@@ -75,6 +79,7 @@ function updatePerSensorStatuses(v, deviceOnline) {
   const rssiOk = typeof v.rssi === "number" && v.rssi !== 0;
   const pirOk = typeof v.motion_count === "number" && !Number.isNaN(v.motion_count);
 
+  // ตั้งป้ายของแต่ละการ์ดตามผลเช็ก
   setSensorBadge("st-hx711", null, hx711Ok);
   setSensorBadge("st-hcsr04", "card-hcsr04", hcsr04Ok);
   setSensorBadge("st-temp", "card-temp", tempOk);
@@ -84,6 +89,7 @@ function updatePerSensorStatuses(v, deviceOnline) {
   setSensorBadge("st-pir", "card-pir", pirOk);
 }
 
+// อัปเดตป้าย Online/Offline ของอุปกรณ์จากเวลาที่ได้ข้อมูลล่าสุด (เรียกทุก 2 วินาที)
 function updateDeviceOnlineStatus() {
   const badge = $("deviceStatusBadge");
   const stateText = $("deviceState");
@@ -91,6 +97,7 @@ function updateDeviceOnlineStatus() {
   const statusEl = $("status");
   const lastUpdateEl = $("lastUpdate");
 
+  // โหมดจำลอง: ขึ้นป้าย Mock และถือว่าเซนเซอร์ทำงานทุกตัว
   if (isMockMode) {
     if (badge) badge.className = "device-status is-mock";
     if (stateText) stateText.textContent = "Mock";
@@ -99,6 +106,7 @@ function updateDeviceOnlineStatus() {
     return;
   }
 
+  // ยังไม่เคยได้ข้อมูลเลย → Offline
   if (!lastTelemetryTs) {
     if (badge) badge.className = "device-status is-offline";
     if (stateText) stateText.textContent = "Offline";
@@ -107,9 +115,11 @@ function updateDeviceOnlineStatus() {
     return;
   }
 
+  // ออนไลน์ถ้าข้อมูลล่าสุดใหม่กว่า OFFLINE_TIMEOUT_MS (ใช้เวลาฝั่ง server)
   const ageMs = serverNow() - lastTelemetryTs;
   const isOnline = ageMs <= OFFLINE_TIMEOUT_MS;
 
+  // ออนไลน์: แสดงแหล่งข้อมูล, node ที่ดูอยู่ และเวลาอัปเดต
   if (isOnline) {
     if (badge) badge.className = "device-status is-online";
     if (stateText) stateText.textContent = "Online";
@@ -120,6 +130,7 @@ function updateDeviceOnlineStatus() {
     if (lastUpdateEl) {
       lastUpdateEl.textContent = "UPDATED: " + new Date(lastTelemetryTs).toLocaleTimeString("en-GB");
     }
+  // ออฟไลน์: แสดงว่าเงียบไปนานเท่าไร
   } else {
     const ago = formatElapsed(ageMs);
     if (badge) badge.className = "device-status is-offline";
@@ -133,11 +144,14 @@ function updateDeviceOnlineStatus() {
     }
   }
 
+  // อัปเดตป้ายของเซนเซอร์ตามสถานะอุปกรณ์
   updatePerSensorStatuses(lastSensorPayload, isOnline);
 }
 
+// ตรวจสถานะ Online/Offline ซ้ำทุก 2 วินาที
 setInterval(updateDeviceOnlineStatus, 2000);
 
+// สร้างข้อมูลน้ำหนักจำลองจากช่วงคงที่ [น้ำหนัก, จำนวนจุด] ห่างกันจุดละ 5 นาที
 function mockWeightSeries(plateaus) {
   const pts = plateaus.flatMap(([w, n]) => Array(n).fill(w));
   const now = Date.now();
@@ -197,6 +211,7 @@ function createChartScroller(chart, ids, { defaultSpan = Infinity, limits = null
   const rangeEl = $(ids.range);
   if (!chart || !track || !thumb) return null;
 
+  // สถานะของแถบเลื่อน: จุดเริ่ม, จำนวนจุดที่แสดง และตามข้อมูลล่าสุดอัตโนมัติไหม
   const MIN_THUMB_PX = 28;
   const state = { min: 0, span: defaultSpan, followEnd: true };
   let total = 0;
@@ -211,6 +226,7 @@ function createChartScroller(chart, ids, { defaultSpan = Infinity, limits = null
     return { min, span: Math.max(1, max - min + 1) };
   }
 
+  // วาดแถบเลื่อนใหม่: ขนาด/ตำแหน่งปุ่มตามช่วงที่แสดง และข้อความช่วงเวลา
   function render() {
     const { min, span } = readView();
     const full = !total || span >= total;
@@ -238,6 +254,7 @@ function createChartScroller(chart, ids, { defaultSpan = Infinity, limits = null
     state.followEnd = min + span >= total;
   }
 
+  // ตั้งช่วงแกน x ของกราฟ (แสดงทั้งหมดถ้าช่วงยาวกว่าข้อมูล)
   function apply(min, span) {
     const x = chart.options.scales.x;
     if (span >= total) {
@@ -250,6 +267,7 @@ function createChartScroller(chart, ids, { defaultSpan = Infinity, limits = null
     chart.update("none");
   }
 
+  // ย้ายไปช่วงใหม่โดยไม่ให้เลยขอบข้อมูล แล้วจำค่าและวาดแถบใหม่
   function setView(min, span) {
     span = Math.min(Math.max(1, span), total);
     min = Math.min(Math.max(0, min), total - span);
@@ -275,6 +293,7 @@ function createChartScroller(chart, ids, { defaultSpan = Infinity, limits = null
   function sync() { remember(); render(); }
   function settle() { const v = readView(); setView(v.min, v.span); }
 
+  // กลับไปช่วงเริ่มต้นและตามข้อมูลล่าสุด
   function reset() {
     state.span = defaultSpan;
     state.followEnd = true;
@@ -308,6 +327,7 @@ function createChartScroller(chart, ids, { defaultSpan = Infinity, limits = null
   track.addEventListener("pointerup", endDrag);
   track.addEventListener("pointercancel", endDrag);
 
+  // เลื่อนด้วยคีย์บอร์ด: ลูกศร = 10% ของช่วง, PageUp/Down = ทั้งช่วง, Home/End = ต้น/ท้าย
   track.addEventListener("keydown", (e) => {
     const { min, span } = readView();
     if (!total || span >= total) return;
@@ -346,8 +366,10 @@ function createChartScroller(chart, ids, { defaultSpan = Infinity, limits = null
   if (wheelOnChart) chart.canvas.addEventListener("wheel", onWheel, { passive: false });
   track.addEventListener("wheel", onWheel, { passive: false });
 
+  // วาดใหม่เมื่อขนาดแถบเปลี่ยน
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(render).observe(track);
 
+  // ฟังก์ชันที่ให้ภายนอกเรียกใช้
   return { refresh, reset, sync, settle };
 }
 
@@ -363,6 +385,7 @@ const ROOM_DEFAULT_POINTS = 30; // กราฟห้องเริ่มต้
 const WEIGHT_DEFAULT_POINTS = 60; // กราฟน้ำหนักเริ่มต้นแสดง 60 ค่าล่าสุด แล้วเลื่อนย้อนดูได้ (ซูมได้ด้วยล้อเมาส์/ลากคลุม)
 const weightLimitsX = { min: 0, max: 0 }; // แก้ค่าตามจำนวนข้อมูลใน scroller.refresh()
 
+// หน้า Sensors: เปิด plugin zoom ของ Chart.js แล้วสร้างกราฟ
 if (currentPage === "sensors" && hasChart) {
   if (window.ChartZoom) {
     Chart.register(window.ChartZoom);
@@ -447,6 +470,7 @@ if (currentPage === "sensors" && hasChart) {
     });
   }
 
+  // กราฟอุณหภูมิ / ความชื้นห้อง
   if ($("chartRoom")) {
     chartRoom = new Chart($("chartRoom"), {
       type: "line",
@@ -498,12 +522,14 @@ if (currentPage === "sensors" && hasChart) {
   );
 }
 
+// ปุ่มรีเซ็ตการซูมกราฟน้ำหนัก
 if (currentPage === "sensors" && $("resetWeightZoom")) {
   $("resetWeightZoom").addEventListener("click", () => {
     if (weightScroller) weightScroller.reset();
   });
 }
 
+// ตั้งสีไอคอนและจุดสถานะของแถว (green / yellow / red)
 function setStatusRow(iconBoxId, dotId, level) {
   const box = $(iconBoxId);
   const dot = $(dotId);
@@ -536,6 +562,7 @@ function renderWeekBars(mlList) {
   for (let t = 0; t <= GOAL_ML; t += 1000) ticks.push(t);
   const pos = (ml) => (ml / top) * 100;
 
+  // วาดกราฟแท่งยอดดื่ม 7 วัน: แกน y, เส้นเป้าหมาย, แท่งของแต่ละวัน และ tooltip
   el.innerHTML = `
     <div class="hb-y">${ticks.map((t) => `<span style="bottom:${pos(t)}%">${t.toLocaleString()}</span>`).join("")}</div>
     <div class="hb-main">
@@ -552,11 +579,13 @@ function renderWeekBars(mlList) {
     </div>`;
 }
 
+// วาดหน้า Dashboard: ความคืบหน้าเทียบเป้า, น้ำหนักแก้ว, การดื่มล่าสุด, สถานะ AI / โต๊ะ / ป้ายเตือน
 function renderDashboardPage(v) {
   const dailyMl = v.daily_ml ?? 0;
   const pct = Math.min(100, Math.round((dailyMl / GOAL_ML) * 1000) / 10);
   const remain = Math.max(0, GOAL_ML - dailyMl);
 
+  // วงกลมระดับน้ำและข้อความความคืบหน้า
   $("pctText").textContent = `${pct}%`;
   $("mlText").textContent = `${dailyMl.toLocaleString()} / ${GOAL_ML.toLocaleString()} ml`;
   $("remainText").textContent = remain > 0
@@ -566,11 +595,13 @@ function renderDashboardPage(v) {
   $("hourlyRateBadge").textContent = `${v.hourly_rate ?? 150} ml/hr`;
   $("currentWeight").textContent = `${Number(v.weight_g).toFixed(1)} g`;
 
+  // เวลาและปริมาณของการดื่มครั้งล่าสุด
   $("lastSipTime").textContent = v.last_sip_ts
     ? new Date(v.last_sip_ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
     : "–";
   $("lastSipMl").textContent = v.last_sip_ml ? `+${v.last_sip_ml} ml` : "–";
 
+  // ระดับความเสี่ยงจาก AI (ถ้าไม่มี ใช้ % ของเป้าแทน)
   const risk = v.ai_risk || (pct >= 75 ? "normal" : pct >= 50 ? "moderate" : "high");
   if (risk === "normal") {
     setStatusRow("aiIconBox", "aiDot", "green");
@@ -588,6 +619,7 @@ function renderDashboardPage(v) {
   if (typeof v.ai_p === "number") $("aiScore").textContent += ` (${Math.round(v.ai_p * 100)}%)`;
   $("aiSubText").textContent = `Room temperature ${Math.round(v.room_t)}°C · Humidity ${Math.round(v.room_rh)}%`;
 
+  // สถานะที่โต๊ะ: ไม่อยู่ (ระยะ ≥ 100 cm), อยู่แต่เสียงดัง (พักเตือน), หรืออยู่ปกติ
   const atDesk = v.dist_cm > 0 && v.dist_cm < 100;
   const sndLevel = soundLevel(v.sound_p2p);
   const sndP2pText = `${v.sound_p2p ?? 0} p2p`;
@@ -607,6 +639,7 @@ function renderDashboardPage(v) {
       : `Distance ${Math.round(v.dist_cm)} cm · Normal sound (${sndP2pText})`;
   }
 
+  // สถานะป้ายเตือน: กดหยุดฉุกเฉิน / พร้อม / ยกป้าย / ส่ง LINE แล้ว
   const alertState = v.alert_state || (v.servo_up ? "servo_up" : "idle");
   if (alertState === "estop") {
     setStatusRow("alertIconBox", "alertDot", "red");
@@ -626,8 +659,10 @@ function renderDashboardPage(v) {
     $("alertSubText").textContent = "SG90: Raised | LINE: Notification delivered";
   }
 
+  // กราฟยอดดื่ม 7 วัน
   renderWeekBars(v.week_ml || []);
 
+  // รายการการดื่ม / เติมน้ำ
   if ($("sipLogList") && v.sips) {
     $("sipLogList").innerHTML = v.sips
       .map(
@@ -645,6 +680,7 @@ function renderDashboardPage(v) {
   }
 }
 
+// แถบสัดส่วนแพ็กเก็ตที่ส่งผ่านในครั้งแรก เทียบกับที่ต้องส่งซ้ำ
 function renderLinkSplit(v) {
   if (!$("lnkRow")) return;
   const total = v.seq ?? 0;
@@ -671,6 +707,7 @@ function renderWeightChart(rows) {
   const today0 = startOfDay(now); // จำกัดข้อมูลสูงสุดเฉพาะภายในวันนี้ (00:00 - ปัจจุบัน)
   let todayRows = rows.filter((r) => (r.ts ?? now) >= today0);
 
+  // ถ้าข้อมูลเกิน 400 จุด ให้สุ่มเลือกทุก step จุด (เก็บจุดสุดท้ายไว้) ให้กราฟไม่หน่วง
   if (todayRows.length > 400) {
     const step = Math.ceil(todayRows.length / 400);
     todayRows = todayRows.filter((_, idx) => idx % step === 0 || idx === todayRows.length - 1);
@@ -684,6 +721,7 @@ function renderWeightChart(rows) {
   else chartW.update("none");
 }
 
+// วาดหน้า Sensors: ค่าล่าสุดของทุกเซนเซอร์และกราฟย้อนหลัง
 function renderSensorsPage(v, historyRows = []) {
   renderLinkSplit(v);
   $("w").textContent = Number.isFinite(Number(v.weight_g)) ? `${Math.round(Number(v.weight_g))} g` : "– g";
@@ -694,6 +732,7 @@ function renderSensorsPage(v, historyRows = []) {
   $("rh").textContent = `${Math.round(v.room_rh)} %`;
   $("snd").textContent = `${v.sound_p2p ?? 0} p2p`;
 
+  // แถบระดับเสียงและข้อความ quiet / normal / loud
   const sndP2p = v.sound_p2p ?? 0;
   const sndPct = Math.min(100, Math.max(0, Math.round((sndP2p / SOUND_MAX_P2P) * 100)));
   $("sndBar").style.width = `${sndPct}%`;
@@ -703,14 +742,17 @@ function renderSensorsPage(v, historyRows = []) {
     sndLvl === "loud" ? "Loud sound / conversation (alerts paused)"
     : sndLvl === "quiet" ? "Quiet room (alerts enabled)"
     : "Normal sound (alerts enabled)";
+  // แถบความชื้น, RSSI และจำนวนครั้งที่ PIR ทำงาน
   const rhPct = Math.min(100, Math.max(0, Math.round(v.room_rh ?? 0)));
   $("rhBar").style.width = `${rhPct}%`;
   $("rssi").textContent = `${v.rssi} dBm`;
   $("pirCount").textContent = `${v.motion_count ?? "–"} ISR`;
 
+  // กราฟน้ำหนักและกราฟห้อง
   if (historyRows.length) {
     renderWeightChart(historyRows);
 
+    // อัปเดตกราฟอุณหภูมิ/ความชื้น แล้วให้แถบเลื่อนคำนวณช่วงใหม่
     if (chartRoom) {
       chartRoom.data.labels = historyRows.map((r) => r.time);
       chartRoom.data.datasets[0].data = historyRows.map((r) => r.temp);
@@ -721,12 +763,14 @@ function renderSensorsPage(v, historyRows = []) {
   }
 }
 
+// รับข้อมูลชุดใหม่: อัปเดตส่วนหัว แล้ววาดหน้าที่เปิดอยู่
 function updateAll(v, historyRows = []) {
   lastSensorPayload = v;
   $("seqBadge").textContent = `SEQ #${v.seq ?? 0}`;
   $("lastUpdate").textContent = "UPDATED: " + new Date(v.ts).toLocaleTimeString("en-GB");
   updateDeviceOnlineStatus();
 
+  // วาดเฉพาะหน้าที่เปิดอยู่
   if (currentPage === "dashboard") {
     renderDashboardPage(v);
   } else if (currentPage === "sensors") {
@@ -742,6 +786,7 @@ const AI_P_UP = 0.70;
 const AI_P_DOWN = 0.62;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// ตัวช่วยเรื่องเวลา: แปลงเป็นนาฬิกา, หาเวลาเริ่มวัน, รวม ml
 const clock = (ts, withSec = false) =>
   new Date(ts).toLocaleTimeString("en-GB", withSec
     ? { hour: "2-digit", minute: "2-digit", second: "2-digit" }
@@ -792,6 +837,7 @@ function detectDrinks(rows, cfg = DRINK_CFG) {
   return { drinks: out, refills };
 }
 
+// สร้างข้อมูลหน้าเว็บจากข้อมูลจำลอง (ตรวจการดื่มจากประวัติน้ำหนัก)
 function buildMockView() {
   const rows = MOCK_DATA.history;
   const now = Date.now();
@@ -821,6 +867,7 @@ function drinkStats(drinks, now = Date.now(), refills = []) {
   };
 }
 
+// แปลงการดื่ม 1 ครั้งเป็นแถวในรายการ (เวลา, ml, น้ำหนักก่อน → หลัง)
 function sipRow(d, type = "drink") {
   return {
     type,
@@ -841,15 +888,18 @@ function runMock(reason) {
   updateAll(buildMockView(), MOCK_DATA.history);
 }
 
+// รวมข้อมูลล่าสุดกับประวัติการดื่ม เป็นข้อมูลที่หน้าเว็บใช้
 function toView(latest, drinks, refills = []) {
   const now = Date.now();
   const today0 = startOfDay(now);
   const stats = drinkStats(drinks, now, refills);
+  // ยอดดื่มของแต่ละวัน 7 วันที่ผ่านมา
   const week = [];
   for (let i = 7; i >= 1; i--) {
     const from = today0 - i * DAY_MS;
     week.push(sumMl(drinks.filter((d) => d.ts >= from && d.ts < from + DAY_MS)));
   }
+  // แปลง ai_p เป็นระดับความเสี่ยง และแปลงสถานะป้ายเตือน
   const p = latest.ai_p;
   return {
     ...latest,
@@ -1087,6 +1137,7 @@ async function startLive() {
     }
   }
 
+  // โหลด Firebase SDK (app, database, auth) แล้วเชื่อมต่อ
   const [{ initializeApp }, fdb, fauth] = await Promise.all([
     import(`${FB_SDK}/firebase-app.js`),
     import(`${FB_SDK}/firebase-database.js`),
@@ -1098,9 +1149,11 @@ async function startLive() {
   const db = getDatabase(app);
   const auth = getAuth(app);
 
+  // ตัวจัดการหลาย node และรายการ listener ที่ต้องยกเลิกตอนเปลี่ยนผู้ใช้
   const nodes = createNodeView();
   let unsubs = [];
 
+  // อ่าน Firebase ไม่ได้: ถ้าไม่มีสิทธิ์ให้ขึ้นหน้าล็อกอิน ไม่งั้นแสดง error
   const onErr = (err) => {
     lastTelemetryTs = null;
     updateDeviceOnlineStatus();
@@ -1134,11 +1187,13 @@ async function startLive() {
   });
   $("logout").addEventListener("click", (e) => { e.preventDefault(); signOut(auth); });
 
+  // ดึงส่วนต่างเวลาเครื่องกับ server เพื่อคำนวณ Online/Offline ให้ตรง
   onValue(ref(db, ".info/serverTimeOffset"), (snap) => {
     serverTimeOffsetMs = Number(snap.val()) || 0;
     updateDeviceOnlineStatus();
   });
 
+  // เมื่อผู้ใช้ล็อกอิน/ออก: ยกเลิก listener เดิม แล้วเริ่มฟังข้อมูลใหม่
   onAuthStateChanged(auth, (user) => {
     unsubs.forEach((u) => u());
     unsubs = [];
@@ -1235,6 +1290,7 @@ function runTestMode() {
   allDrinks.sort((a, b) => a.ts - b.ts);
   allRefills.sort((a, b) => a.ts - b.ts);
 
+  // สร้างค่าล่าสุดจำลองของแต่ละ node
   const latestOf = () => {
     const out = {};
     for (const sp of specs) {
@@ -1283,6 +1339,7 @@ function previewLogin() {
   });
 }
 
+// เปิดด้วย ?test = ใช้ข้อมูลทดสอบ, ปกติ = ต่อ Firebase (โหลดไม่ได้ก็ใช้ข้อมูลจำลอง)
 if (new URLSearchParams(location.search).has("test")) {
   runTestMode();
   if (new URLSearchParams(location.search).has("login")) previewLogin();

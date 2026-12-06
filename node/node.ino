@@ -54,6 +54,7 @@ bool otaReady = false;                          // true = ต่อ WiFi ได�
 uint8_t espnowChannel = WIFI_CHANNEL;           // ช่องที่ใช้จริง (ต่อ WiFi ได้ = ช่องของ router)
 // ===================================================================
 
+// เลขประจำ node, ขา HX711 / HC-SR04 และรอบการส่งข้อมูล (ทุก 5 วินาที)
 const uint8_t NODE_ID = 1;
 const int HX_DT = 19, HX_SCK = 18, TRIG = 25, ECHO = 26;
 const uint32_t SEND_EVERY_MS = 5000;
@@ -133,10 +134,12 @@ uint32_t rttLast = 0, rttMin = UINT32_MAX, rttMax = 0, rttN = 0;
 uint64_t rttSum = 0;
 // ===============================
 
+// ตัวอ่าน load cell (ไม่สร้างถ้าใช้โหมดจำลองน้ำหนัก)
 #if !MOCK_WEIGHT
 HX711 scale;
 #endif
 
+// callback หลังส่ง ESP-NOW: นับรอบที่ส่งไม่สำเร็จ (ESP32 core 3.3+ ใช้ signature ใหม่)
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 3, 0)
 void onSent(const wifi_tx_info_t *info, esp_now_send_status_t status) {
 #else
@@ -154,11 +157,15 @@ void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   ackReceived = true;
 }
 
+// วัดระยะด้วย HC-SR04: ยิงพัลส์ 10 µs แล้วจับเวลา echo → แปลงเป็น cm (-1 = ไม่มีเสียงสะท้อน)
 float readCm() {
+  // เคลียร์ขา TRIG แล้วส่งพัลส์ HIGH 10 µs
   digitalWrite(TRIG, LOW);  delayMicroseconds(2);
   digitalWrite(TRIG, HIGH); delayMicroseconds(10);
   digitalWrite(TRIG, LOW);
+  // รอ echo สูงสุด 30 ms (~5 m)
   unsigned long us = pulseIn(ECHO, HIGH, 30000);
+  // ความเร็วเสียง 0.0343 cm/µs หาร 2 เพราะเป็นระยะไป-กลับ
   return us == 0 ? -1 : us * 0.0343f / 2.0f;
 }
 
@@ -177,9 +184,11 @@ void mockSip() {
   Serial.printf("[MOCK] sip -> %.0f g\n", mockWeight);
 }
 
+// รับคำสั่งทาง Serial สำหรับโหมดจำลอง: d=จิบ c=ล้างสถิติ r=เติม l=ยกแก้ว p=วางแก้ว wXXX=ตั้งน้ำหนัก
 void mockHandleSerial() {
   static String line;
   while (Serial.available()) {
+    // สะสมตัวอักษรจนเจอขึ้นบรรทัดใหม่ แล้วค่อยแปลความหมาย
     char c = Serial.read();
     if (c != '\n' && c != '\r') { line += c; continue; }
     line.trim();
@@ -188,10 +197,12 @@ void mockHandleSerial() {
     else if (line == "r") { mockWeight = MOCK_FULL_G; Serial.println("[MOCK] refill"); }
     else if (line == "l") { mockLifted = true;  Serial.println("[MOCK] cup lifted"); }
     else if (line == "p") { mockLifted = false; Serial.println("[MOCK] cup placed"); }
+// คำสั่งดูสถานะ OTA (o) และทดสอบต่อ TCP ไปที่คอม (P<host:port>)
 #if NODE_OTA
     else if (line == "o") { otaDbgPrintStatus(OTA_HOSTNAME); }
     else if (line.startsWith("P")) { otaDbgProbe(line.substring(1)); }
 #endif
+    // wXXX = ตั้งน้ำหนักจำลองเป็น XXX กรัม
     else if (line.startsWith("w") && line.length() > 1) {
       mockWeight = line.substring(1).toFloat();
       mockLifted = false;
@@ -220,6 +231,7 @@ Preferences scalePrefs;
 const float NEG_RETARE_G = -40;
 int negCount = 0;
 
+// ตั้งศูนย์ตาชั่งใหม่ แล้วเก็บ offset ลง flash ให้ใช้ต่อหลังรีบูต
 void retare(const char *why) {
   if (!scale.wait_ready_timeout(1000)) return;
   scale.tare(20);
@@ -241,6 +253,7 @@ float readWeight() {
 }
 #endif
 
+// แปลงสาเหตุการรีเซ็ตเป็นข้อความอ่านง่าย (ใช้หาว่าไฟตกหรือโปรแกรมค้าง)
 const char *resetText(esp_reset_reason_t r) {
   switch (r) {
     case ESP_RST_POWERON:  return "POWERON (เพิ่งจ่ายไฟ)";
@@ -256,6 +269,7 @@ const char *resetText(esp_reset_reason_t r) {
   }
 }
 
+// กะพริบ LED สถานะ n ครั้ง ตามเวลาเปิด/ปิดที่กำหนด
 void blink(int n, int onMs, int offMs) {
   for (int i = 0; i < n; i++) {
     digitalWrite(STATUS_LED, HIGH); delay(onMs);
@@ -302,6 +316,7 @@ void debugBoot() {
   lastResetBrownout = (reason == ESP_RST_BROWNOUT);
 }
 
+// บันทึก uptime และสถิติการส่งลง flash ทุก SAVE_EVERY_MS (ดูย้อนหลังได้หลังรีเซ็ต)
 void debugSave() {
   static uint32_t lastSave = 0;
   if (millis() - lastSave < SAVE_EVERY_MS) return;

@@ -19,6 +19,7 @@
 #include <string.h>
 #include <math.h>
 
+// ระดับการเตือนทาง LINE: ไม่ส่ง / เตือนเบา / เตือนด่วน
 enum LineLevel : uint8_t { LN_NONE = 0, LN_GENTLE = 1, LN_URGENT = 2 };
 
 struct LineNotifyConfig {
@@ -59,6 +60,7 @@ struct LineRaiseInput {
   const float *c = nullptr;
 };
 
+// ตัดสินใจว่าจะส่ง LINE เมื่อไร ระดับไหน และจำกัดจำนวนต่อวัน/ต่อรอบ
 class LineNotifier {
  public:
   LineNotifyConfig cfg;
@@ -91,10 +93,12 @@ class LineNotifier {
     else                           due = nowMin - lastSentMin_ >= cfg.repeatAfterMin;
     if (!due) return LN_NONE;
 
+    // ด่วนเมื่อไม่ได้ดื่มนานเกินกำหนด หรือ AI ให้ความเสี่ยงสูงเกิน urgentP
     bool urgent = in.minsSinceDrink >= cfg.urgentNoDrinkMin || (!isnan(in.p) && in.p >= cfg.urgentP);
     return urgent ? LN_URGENT : LN_GENTLE;
   }
 
+  // จดว่าส่งเข้าคิวแล้ว รอผลส่ง
   void markQueued(float nowMin) { pending_ = true; lastTryMin_ = nowMin; }
 
   // netTask รายงานผลหลังส่ง
@@ -118,6 +122,7 @@ class LineNotifier {
     pending_ = false; failCount_ = 0;
   }
 
+  // ตัวอ่านสถิติ: ส่งไปกี่ครั้งวันนี้ / รอบนี้ และยังรอส่งอยู่ไหม
   int  sentToday() const { return sentToday_; }
   int  sentInEpisode() const { return sentInEpisode_; }
   bool pending() const { return pending_; }

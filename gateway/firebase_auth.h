@@ -24,6 +24,7 @@
 #define FB_PASSWORD ""
 #endif
 
+// เปิดการล็อกอิน Firebase เฉพาะเมื่อกรอก FB_EMAIL ไว้
 inline bool fbAuthEnabled() { return strlen(FB_EMAIL) > 0; }
 
 struct FbAuth {
@@ -69,6 +70,7 @@ void authFailed(int code, const char *msg) {
   gwSetErr("auth %d %s", code, msg);
 }
 
+// ล็อกอินสำเร็จ → รีเซ็ตเวลารอ (backoff) กลับเป็นค่าต่ำสุด
 void authOk() {
   fbAuth.backoffMs = fbAuth.nextWaitMs = AUTH_BACKOFF_MIN_MS;
 }

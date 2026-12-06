@@ -15,12 +15,14 @@ uint32_t brownouts = 0;                 // จำนวนครั้งที�
 uint32_t minVbatMv = UINT32_MAX;        // VBAT ต่ำสุดของรอบนี้
 bool scanning = false;
 
+// อ่านแรงดันแบต: เฉลี่ย 16 ครั้ง แล้วคูณกลับด้วยตัวแบ่งแรงดัน
 uint32_t readVbatMv() {
   uint32_t sum = 0;
   for (int i = 0; i < 16; i++) sum += analogReadMilliVolts(VBAT_PIN);
   return sum / 16 * DIVIDER;
 }
 
+// แปลงสาเหตุการรีเซ็ตเป็นข้อความอ่านง่าย
 const char *resetText(esp_reset_reason_t r) {
   switch (r) {
     case ESP_RST_POWERON:  return "POWERON (เพิ่งจ่ายไฟ)";
@@ -32,6 +34,7 @@ const char *resetText(esp_reset_reason_t r) {
   }
 }
 
+// เริ่ม Serial, LED และตั้ง ADC ให้อ่านได้ถึง ~3.1 V
 void setup() {
   Serial.begin(115200);
   pinMode(LED, OUTPUT);
@@ -55,12 +58,15 @@ void setup() {
   Serial.printf("VBAT ต่ำสุดรอบก่อน = %lu mV (0 = ไม่ได้ต่อตัวแบ่ง)\n", (unsigned long)prevMinMv);
   Serial.println("ส่ง c = ล้าง log");
 
+  // เปิด Wi-Fi โหมด station ให้ใช้ไฟใกล้เคียงตอนใช้งานจริง
   WiFi.mode(WIFI_STA);
 }
 
+// รอบการทำงานหลัก
 void loop() {
   uint32_t now = millis();
 
+  // c = ล้าง log ที่เก็บใน flash
   if (Serial.available() && Serial.read() == 'c') {
     prefs.clear();
     brownouts = 0;

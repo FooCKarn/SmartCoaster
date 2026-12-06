@@ -26,8 +26,10 @@ class SimNode {
     if (!rng_) rng_ = 1;
   }
 
+  // เลข node ของตัวจำลองนี้
   uint8_t id() const { return id_; }
 
+  // สร้างแพ็กเก็ตถัดไปรูปแบบเดียวกับ node จริง (seq เพิ่มทีละ 1)
   NodeMsg next() {
     NodeMsg m;
     memset(&m, 0, sizeof(m));

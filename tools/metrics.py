@@ -47,6 +47,7 @@ def summary(values):
             "median": statistics.median(v), "p95": p95}
 
 
+# จัดรูปตัวเลขให้มีจุลภาคและทศนิยมตามกำหนด (ไม่มีค่า = "–")
 def fmt(x, nd=1, unit=""):
     if x is None:
         return "–"
@@ -56,10 +57,12 @@ def fmt(x, nd=1, unit=""):
     return s + unit
 
 
+# แปลง ms เป็นวันที่ (เวลาไทย)
 def day_of(ms):
     return datetime.fromtimestamp(ms / 1000, TH).strftime("%Y-%m-%d")
 
 
+# แปลง ms เป็นวันที่และเวลา (เวลาไทย)
 def clock(ms):
     return datetime.fromtimestamp(ms / 1000, TH).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -300,18 +303,23 @@ def drink_metric(path):
 class Report:
     """เก็บหัวข้อ / ตาราง / หมายเหตุ แล้วพิมพ์ออกจอหรือเขียน HTML"""
 
+    # เริ่มต้นด้วยรายการบล็อกว่าง
     def __init__(self):
         self.blocks = []
 
+    # เพิ่มหัวข้อ
     def h(self, text):
         self.blocks.append(("h", text))
 
+    # เพิ่มย่อหน้า
     def p(self, text):
         self.blocks.append(("p", text))
 
+    # เพิ่มตาราง (หัวตาราง + แถว)
     def table(self, head, rows):
         self.blocks.append(("t", (head, rows)))
 
+    # แปลงทุกบล็อกเป็นข้อความสำหรับพิมพ์ออกจอ (จัดคอลัมน์ให้ตรงกัน)
     def text(self):
         out = []
         for kind, v in self.blocks:
@@ -321,6 +329,7 @@ class Report:
                 out.append(v)
             else:
                 head, rows = v
+                # หาความกว้างของแต่ละคอลัมน์จากข้อความยาวสุด
                 cells = [head] + [[str(c) for c in r] for r in rows]
                 w = [max(len(r[i]) for r in cells) for i in range(len(head))]
                 out.append("  ".join(c.ljust(w[i]) for i, c in enumerate(head)))
@@ -355,6 +364,7 @@ class Report:
         return "\n".join(parts)
 
 
+# แถวสถิติ n / mean / min / max / median / p95 ของค่าหนึ่ง
 def stat_row(name, s, unit, nd=1):
     if not s:
         return [name, "0", "–", "–", "–", "–", "–"]
@@ -362,6 +372,7 @@ def stat_row(name, s, unit, nd=1):
             fmt(s["median"], nd, unit), fmt(s["p95"], nd, unit)]
 
 
+# หัวตารางสถิติที่ใช้ร่วมกัน
 STAT_HEAD = ["ค่า", "n", "mean", "min", "max", "median", "p95"]
 
 
@@ -369,6 +380,7 @@ def build_report(a, readings):
     rep = Report()
     summary_rows = []   # ตารางสรุปท้ายรายงาน
 
+    # บอกช่วงเวลาของข้อมูล และเตือนถ้ามีข้อมูลโหมดอัดคลิปปนอยู่
     if readings is not None:
         span = f"{clock(min(r['ts'] for r in readings))} ถึง {clock(max(r['ts'] for r in readings))}"
         demo = sum(r["demo"] for r in readings)
@@ -495,6 +507,7 @@ def build_report(a, readings):
         if dr["skipped"]:
             rep.p(f"ข้ามแถวที่ยังไม่กรอก {dr['skipped']} แถว")
 
+    # ตารางสรุปรวมท้ายรายงาน
     rep.h("สรุป metrics (ใส่ใน report)")
     rep.table(["Metric", "ค่ารวม", "mean", "min", "max", "จาก"], summary_rows)
     return rep
@@ -514,6 +527,7 @@ def parse_day(s, end=False):
     return d.timestamp() * 1000
 
 
+# ตัวเลือก: ไฟล์ข้อมูล (Firebase / load cell / ดื่มจริง), ช่วงเวลา, node และไฟล์ HTML
 def main():
     ap = argparse.ArgumentParser(description="T08: วัด metrics SmartCoaster (PDR, uptime, latency, load cell, การดื่ม)")
     ap.add_argument("--firebase", metavar="EXPORT_JSON", help="ไฟล์ Export JSON จาก Firebase RTDB")
@@ -531,6 +545,7 @@ def main():
     if not (a.firebase or a.loadcell or a.drinks):
         ap.error("ใส่อย่างน้อย 1 อย่าง: --firebase <export.json>, --loadcell <csv> หรือ --drinks <csv>")
 
+    # โหลด readings จาก export ตามช่วงเวลาและตัวกรองที่เลือก
     readings = None
     if a.firebase:
         since = parse_day(a.since) if a.since else None
@@ -549,5 +564,6 @@ def main():
         print(f"\nเขียนรายงาน HTML แล้ว: {a.html}")
 
 
+# รันเมื่อเรียกไฟล์นี้โดยตรง
 if __name__ == "__main__":
     main()

@@ -46,7 +46,9 @@ struct ExtraNode;   // extraFor() คืนพอยน์เตอร์ชน�
 void printStatus();
 void printStatusAndLatency();
 
+// ขาเซนเซอร์ฝั่ง gateway: DHT11, PIR, เสียง (analog/digital)
 const int DHT_PIN = 14, PIR_PIN = 27, SND_AO = 35, SND_DO = 32;
+// ขาเซอร์โวยกป้าย, ปุ่มหยุดฉุกเฉิน และ LED บนบอร์ด
 const int SERVO_PIN = 18, STOP_BTN = 33, LED = 2;
 
 // ===== ตั้งค่า AI / ป้าย / LINE =====
@@ -128,6 +130,7 @@ const int      SIM_ON_COUNT    = 2;     // กด f แล้วเปิดก�
 const uint32_t SIM_EVERY_MS    = 5000;  // ส่งค่าจำลองทุก 5 วิ เท่า node จริง
 // =====================================
 
+// ตัวอ่าน DHT11 (อุณหภูมิ/ความชื้นห้อง)
 DHT dht(DHT_PIN, DHT11);
 
 // ---------------- FreeRTOS objects (E1) ----------------
@@ -176,6 +179,7 @@ struct State {
   uint32_t rxCount = 0, dupCount = 0, uploadDrop = 0;
 } S;
 
+// ล็อก mutex ของสถานะ S อัตโนมัติ: ล็อกตอนสร้าง ปลดตอนออกจาก scope
 struct Lock {
   Lock()  { xSemaphoreTake(stateMutex, portMAX_DELAY); }
   ~Lock() { xSemaphoreGive(stateMutex); }
@@ -334,6 +338,7 @@ struct LinkStat { bool used; uint8_t node; uint16_t boot; uint32_t retried; };
 LinkStat linkStat[8];
 LinkStat &linkStatFor(const NodeMsg &m);  // ประกาศเอง IDE จะได้ไม่สร้าง prototype ซ้ำ
 
+// หาช่องสถิติลิงก์ของ node นี้ ถ้า node รีบูต (boot_id เปลี่ยน) ให้เริ่มนับใหม่
 LinkStat &linkStatFor(const NodeMsg &m) {
   static int next = 0;
   for (auto &l : linkStat)
@@ -341,6 +346,7 @@ LinkStat &linkStatFor(const NodeMsg &m) {
       if (l.boot != m.boot_id) { l.boot = m.boot_id; l.retried = 0; }
       return l;
     }
+  // ยังไม่มีช่องของ node นี้ → ใช้ช่องถัดไปแบบวนทับ (เก็บได้ 8 node)
   LinkStat &l = linkStat[next];
   next = (next + 1) % 8;
   l = {true, m.node_id, m.boot_id, 0};
@@ -425,6 +431,7 @@ void stampItem(UpItem &it, JsonDocument &doc, uint32_t sampleAgeMs, const char *
   if (VIDEO_MODE) doc["demo"] = true;
 }
 
+// แปลง JSON เป็นข้อความแล้วใส่คิวอัปโหลด (คิวเต็มนับเป็น uploadDrop)
 void queueUpload(UpItem &it, JsonDocument &doc) {
   if (measureJson(doc) >= sizeof(it.body)) { Serial.println("[UP] JSON ยาวเกิน ทิ้ง"); return; }
   serializeJson(doc, it.body, sizeof(it.body));
@@ -441,6 +448,7 @@ const uint32_t HEAL_RESTART_MS   = 30UL * 60 * 1000;   // ส่งไม่ไ�
 char gwBootNote[64] = "";
 uint32_t gwHeals = 0;
 
+// ชื่อย่อสาเหตุการรีเซ็ต สำหรับใส่ใน log / Firebase
 const char *resetShort(esp_reset_reason_t r) {
   switch (r) {
     case ESP_RST_POWERON:  return "POWERON";
@@ -471,6 +479,7 @@ void gwDiagInit() {
         (unsigned long)ESP.getFreeHeap(), (unsigned long)gwHeals);
 }
 
+// แนบข้อมูลวินิจฉัย gateway ลง record: สาเหตุบูต (10 นาทีแรก) และ error ล่าสุด (ภายใน 5 นาที)
 void addGwDiag(JsonDocument &rec) {
   if (millis() < 10UL * 60 * 1000) rec["gw_rst"] = String(gwBootNote);
   uint32_t errAt = gwLastErrMs;
@@ -490,6 +499,7 @@ void healRestart(const char *note) {
   ESP.restart();
 }
 
+// ซ่อมตัวเองเมื่อส่ง Firebase ไม่ได้นาน: นานถึง HEAL_RESTART_MS → รีสตาร์ต, นานถึง HEAL_RECONNECT_MS → ต่อ Wi-Fi ใหม่
 void selfHeal(bool online) {
   static uint32_t lastReconnectMs = 0;
   uint32_t bad = millis() - netHealthyMs;
@@ -498,6 +508,7 @@ void selfHeal(bool online) {
     snprintf(note, sizeof(note), "heal %s %s", online ? "wifi-ok" : "wifi-down", gwLastErr);
     healRestart(note);
   }
+  // ต่อ Wi-Fi ใหม่ไม่ถี่กว่า HEAL_RECONNECT_MS ต่อครั้ง (ปิด TLS ก่อนเพื่อคืน heap)
   if (bad >= HEAL_RECONNECT_MS && millis() - lastReconnectMs >= HEAL_RECONNECT_MS) {
     lastReconnectMs = millis();
     gwLog('W', "heal: ส่ง Firebase ไม่ได้ %lu นาที (%s) → ต่อ Wi-Fi ใหม่",
@@ -760,6 +771,7 @@ void nodeTask(void *) {
     stampItem(up, rec, m.age_ms, suffix);
     queueUpload(up, rec);
 
+    // ถ้าเป็นการดื่มหรือเติมน้ำ ส่ง record การดื่มพร้อมยอดวันนี้ขึ้น Firebase
     if (ev == EV_DRINK || ev == EV_REFILL) {
       float mlToday;
       { Lock l; mlToday = S.mlToday; }
@@ -831,6 +843,7 @@ void computeFeaturesLocked(float *x) {
   x[1] = max(x[1], 0.0f); x[2] = max(x[2], 0.0f); x[6] = max(x[6], 0.0f);
 }
 
+// พิมพ์ผล AI: ความน่าจะเป็น p, สถานะป้าย, เหตุที่ห้ามยก และค่า feature ทั้งหมด (ต้องถือ Lock อยู่แล้ว)
 void printAILocked() {
   const char *blk = raiseBlockedLocked();
   Serial.printf("[AI] p=%.2f sign=%s%s%s |", S.aiP, S.signUp ? "UP" : "DOWN",
@@ -1245,6 +1258,7 @@ void netTask(void *) {
     checkNodesSilent();
     pushStatus(online);
 
+    // มีคำขอเช็กโควตา LINE (จากคำสั่ง Serial) → ถามจำนวนข้อความที่ใช้เดือนนี้
     if (lineQuotaReq) {
       netBeat("line-quota");
       lineQuotaReq = false;
@@ -1297,15 +1311,18 @@ void netTask(void *) {
 // สร้างแพ็กเก็ตปลอมแล้วใส่คิว rxQueue เหมือนมาจาก ESP-NOW จึงผ่าน nodeTask → Firebase เส้นทางเดียวกับ node จริงทุกอย่าง
 volatile uint8_t simNodes = SIM_NODES;   // จำนวน node จำลองที่เปิดอยู่ (0 = ปิด)
 
+// task สร้าง node จำลอง: ทุก SIM_EVERY_MS ส่งแพ็กเก็ตปลอมของแต่ละ node เข้า rxQueue
 void simTask(void *) {
   SimNode nodes[SIM_MAX_NODES];
   uint8_t active = 0;
   TickType_t wake = xTaskGetTickCount();
   for (;;) {
+    // ปรับจำนวน node จำลองให้ตรงกับ simNodes (เพิ่ม/ลดได้ระหว่างรัน)
     uint8_t want = simNodes > SIM_MAX_NODES ? SIM_MAX_NODES : simNodes;
     while (active < want) { nodes[active].begin(PRIMARY_NODE_ID + 1 + active, (uint16_t)esp_random()); active++; }
     if (active > want) active = want;
     for (uint8_t i = 0; i < active; i++) {
+      // สร้างแพ็กเก็ต ใส่ RSSI ปลอม และติดธง sim ไว้
       RxItem it = {};
       it.m = nodes[i].next();
       it.rssi = -50 - 6 * i;
@@ -1334,6 +1351,7 @@ void printStatus() {
                     e.mlToday, minsSince(e.lastDrinkMs), e.drink.cupPresent() ? "วางอยู่" : "ไม่อยู่บนแท่น");
 }
 
+// พิมพ์สถานะรวมและสรุป latency
 void printStatusAndLatency() {
   printStatus();
   latPrint();
@@ -1419,6 +1437,7 @@ void setup() {
     Serial.println("\nWiFi ยังไม่ติด ทำงานต่อแบบ offline (node ต้องตั้ง channel ตรงกับ router)");
   configTzTime("ICT-7", "pool.ntp.org", "time.google.com");   // เวลาไทย ใช้รีเซ็ตยอดดื่ม + timestamp
 
+  // เริ่ม ESP-NOW (ไม่สำเร็จให้ค้างไว้) แล้วผูก callback รับข้อมูลจาก node
   if (esp_now_init() != ESP_OK) { Serial.println("ESP-NOW init FAILED"); while (true) delay(1000); }
   esp_now_register_recv_cb(onRecv);
 
@@ -1467,6 +1486,7 @@ void guardTick() {
   }
 }
 
+// loop หลักทำแค่ตัวเฝ้าระบบกับรับคำสั่ง Serial (งานหลักอยู่ใน FreeRTOS tasks)
 void loop() {
   guardTick();
   handleSerialCommands();

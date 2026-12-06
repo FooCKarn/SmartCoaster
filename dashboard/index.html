@@ -270,6 +270,7 @@
 </footer>
 
 <script>
+  // ถ้าโหลดหน้าเสร็จแล้วสถานะยังเป็น LOADING... แปลว่า app.js ไม่ได้รัน → บอกวิธีเปิดที่ถูก
   window.addEventListener("load", function () {
     var s = document.getElementById("status");
     if (s && s.textContent.trim() === "LOADING...") {

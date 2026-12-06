@@ -152,6 +152,7 @@ uint32_t storeThinLevel = 1;            // 1 / THIN_MID / THIN_HIGH ตอนน
 uint32_t qPos = 0;                      // ส่งไปแล้วถึง byte ไหนของ queue.txt
 uint32_t thinCounter = 0;
 
+// บันทึกตำแหน่งที่อ่านคิวใน flash ไปถึงแล้ว (รีบูตแล้วส่งต่อจากจุดเดิม)
 void qPosSave() {
   File p = LittleFS.open(QPOS, FILE_WRITE);
   if (p) { p.print(qPos); p.close(); }
@@ -298,6 +299,7 @@ void latRecord(const UpItem &it, uint32_t httpsMs) {
                 (unsigned long)(it.ageMs + gwFb));
 }
 
+// พิมพ์สรุป latency แต่ละช่วงตั้งแต่บูต (T08)
 void latPrint() {
   Serial.println("[LAT] สรุป latency ตั้งแต่บูต (T08):");
   latNodeGw.print("node→gateway (age_ms)");

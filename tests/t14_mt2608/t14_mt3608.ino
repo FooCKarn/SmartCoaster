@@ -36,6 +36,7 @@ float swingMv() {
   return (hi - lo) * DIVIDER;
 }
 
+// แปลแรงดันขาออกบูสต์เป็นสถานะ พร้อมคำเตือนเมื่อสูงเกิน
 const char *voutText(float v) {
   if (v < 0.5f)  return "ไม่มีแรงดัน - เช็คสาย VOUT / ตัวแบ่ง / แบตหมด";
   if (v < 4.5f)  return "ต่ำ - ปรับ trimmer ให้ได้ 5.0 V";
@@ -52,6 +53,7 @@ void setup() {
   Serial.println("ส่ง b เพื่อจำค่า VOUT ตอนไม่มีโหลด แล้วต่อโหลด (เช่น R 100 Ω) ดูว่าตกเท่าไร");
 }
 
+// b = จำแรงดันตอนไม่มีโหลดไว้เป็น baseline (ล้างตัวอักษรที่เหลือในบัฟเฟอร์)
 void loop() {
   if (Serial.available()) {
     char c = Serial.read();
@@ -62,10 +64,12 @@ void loop() {
     while (Serial.available()) Serial.read();
   }
 
+  // อ่านแรงดันเข้า/ออกของบูสต์ และการแกว่งของแรงดันออก
   float vin  = readPinMv(VIN_PIN)  * DIVIDER * VIN_GAIN  / 1000.0f;
   float vout = readPinMv(VOUT_PIN) * DIVIDER * VOUT_GAIN / 1000.0f;
   float swing = swingMv();
 
+  // พิมพ์ผล พร้อมเตือนเมื่อบูสต์ไม่ทำงานหรือแบตต่ำ
   Serial.printf("VIN = %.2f V  VOUT = %.3f V  สวิง = %.0f mV", vin, vout, swing);
   if (baseline > 0) Serial.printf("  ตกจาก baseline = %+.3f V", vout - baseline);
   Serial.printf("  [%s]", voutText(vout));

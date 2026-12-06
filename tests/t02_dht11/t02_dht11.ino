@@ -3,6 +3,7 @@
 #define DHT_PIN 14
 DHT dht(DHT_PIN, DHT11);
 
+// เริ่ม Serial และเซนเซอร์ DHT11
 void setup() {
   Serial.begin(115200);
   dht.begin();

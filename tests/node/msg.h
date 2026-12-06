@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 
+// เวอร์ชันรูปแบบข้อความ ต้องตรงกันทั้ง node และ gateway
 #define MSG_VERSION 1
 
 typedef struct __attribute__((packed)) {

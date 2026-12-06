@@ -2,6 +2,7 @@
 const int SND_AO = 35;
 const int SND_DO = 32;
 
+// วัดความดังเป็นค่า peak-to-peak: อ่าน analog ต่อเนื่อง windowMs แล้วเอาค่าสูงสุดลบต่ำสุด
 int soundP2P(uint32_t windowMs = 50) {
   int lo = 4095, hi = 0;
   uint32_t t0 = millis();
