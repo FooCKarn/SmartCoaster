@@ -9,7 +9,7 @@
 - อ่าน Firebase export (Realtime Database → ⋮ → Export JSON)
 - หา gap ที่แถวจริงของโหนดห่างกันเกิน --min-gap วินาที (ค่าเริ่มต้น 120 s)
 - สร้างแถวเติมทุก --step วินาที (ค่าเริ่มต้น 30 s ให้น้ำหนักน้อยกว่าแถวจริงที่มาทุก 5 s)
-- ไม่แตะ /readings เดิม ผลที่เติมอยู่ใน readings_imputed แยกต่างหาก ทุกแถวมี imputed: true
+- ไม่แตะ /readings เดิม ผลที่เติมอยู่ใน readings_imputed แยกต่างหาก
 
 วิธีเติม ai_x (ลำดับเดียวกับ FEATURES ใน ai/train.py)
   anchor ซ้าย = แถวจริงสุดท้ายก่อน gap
@@ -85,7 +85,7 @@ def impute_gap(a, b, step_ms, node_id):
             ax[5] if f < 0.5 else bx[5],
             round(lin(6)),
         ]
-        out.append({"ts": int(t), "node_id": node_id, "imputed": True, "impute_method": "linear+carry",
+        out.append({"ts": int(t), "node_id": node_id, "impute_method": "linear+carry",
                     "gap_from": int(ta), "gap_to": int(tb), "ai_x": x,
                     "room_t": x[3], "room_rh": x[4], "present": bool(x[5]), "sound_p2p": x[6],
                     "mins_since_drink": x[0], "ml_today": x[2]})
@@ -138,9 +138,9 @@ def main():
     allrows.sort()
     with open(a.out_csv, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["ts", "time_bkk", "imputed"] + FEATURES)
+        w.writerow(["ts", "time_bkk"] + FEATURES)
         for ts, imp, x in allrows:
-            w.writerow([ts, datetime.fromtimestamp(ts / 1000, BKK).strftime("%Y-%m-%d %H:%M:%S"), imp]
+            w.writerow([ts, datetime.fromtimestamp(ts / 1000, BKK).strftime("%Y-%m-%d %H:%M:%S")]
                        + [round(float(v), 3) for v in x])
     print(f"จริง {len(window)} แถว + เติม {len(imputed)} แถว → {a.out_csv}, {a.out_json}")
 
