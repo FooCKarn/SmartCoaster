@@ -81,6 +81,13 @@ const int      SIGN_UP_DEG = 90, SIGN_DOWN_DEG = 0;
 const int      SERVO_STOP_US  = 1500;  // พัลส์ที่เซอร์โวหยุด ใช้คำนวณทิศและความเร็ว
 const int      SERVO_SPEED_US = 250;   // ห่างจากจุดหยุดเท่านี้ = ความเร็ว (มาก = เร็ว ไม่เกินราว 900)
 const uint32_t SERVO_MOVE_MS  = 500;   // หมุนนานเท่านี้แล้วหยุด ปรับจนป้ายยกได้มุมที่ต้องการ
+// แยกเวลาขาขึ้น / ขาลง ได้ ถ้าตอนธงลงแล้วเซอร์โวมีเสียงหึ่ง ให้ปรับ SERVO_DOWN_MS ทีละ 20–50 ms
+// (เพิ่มหรือลด) จนธงไปหยุดตรงจุดที่เงียบ
+const uint32_t SERVO_UP_MS    = SERVO_MOVE_MS;
+const uint32_t SERVO_DOWN_MS  = SERVO_MOVE_MS;
+// ทดสอบตอนบูต: หลังอัปโค้ด/เปิดเครื่อง ยกธงขึ้น 1 รอบแล้วลดลง (เห็นว่าเซอร์โวทำงาน และธงจบที่ "ลง")
+const bool     SERVO_BOOT_TEST = true;
+const uint32_t SERVO_BOOT_HOLD_MS = 1000;   // ค้างธงไว้ด้านบนนานเท่านี้ก่อนลด
 const int      SERVO_UP_DIR   = -1;    // ทิศตอนยกป้าย (หันหน้าเข้าด้านที่มีธง) 1 = ธงพักด้านขวา -1 = ธงพักด้านซ้าย
 const uint32_t AI_EVERY_MS = 10000;     // คำนวณ AI ทุก 10 วินาที
 // อุ่นเครื่องหลังบูต: ช่วงนี้ AI คำนวณได้แต่ห้ามยกป้าย
@@ -232,6 +239,37 @@ void setSignLocked(bool up, const char *why) {
 }
 
 #if SERVO_MODE == 2
+// หมุนไปทิศ up/down นาน ms แล้วตัดพัลส์ คืน false ถ้าโดน e-stop / OTA ระหว่างหมุน
+bool servoSpin(bool up, uint32_t ms) {
+  if (estop || otaActive) return false;
+  int dir = up ? SERVO_UP_DIR : -SERVO_UP_DIR;
+  uint32_t us = SERVO_STOP_US + dir * SERVO_SPEED_US;
+  ledcWrite(SERVO_PIN, us * 65535UL / 20000UL);
+  uint32_t t0 = millis();
+  while (millis() - t0 < ms) {
+    if (estop || otaActive) { ledcWrite(SERVO_PIN, 0); return false; }
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  ledcWrite(SERVO_PIN, 0);
+  return true;
+}
+
+// ทดสอบตอนบูต: ป้ายลงอยู่ → ยกขึ้น → ค้าง → ลดลง  จบที่ "ลง" ตรงกับ S.signUp = false
+// ทำเสร็จในไม่กี่วินาที ก่อน AI พ้นช่วงอุ่นเครื่อง (AI_WARMUP_MS) จึงไม่ชนกับคำสั่งยกป้ายจริง
+// ถ้ามีคำสั่งเข้ามาระหว่างทดสอบ จะค้างอยู่ใน servoQueue แล้วทำต่อหลังทดสอบเสร็จ
+void servoBootTest() {
+  vTaskDelay(pdMS_TO_TICKS(300));
+  Serial.println("[SERVO] ทดสอบตอนบูต: ยกธงขึ้น...");
+  bool ok = servoSpin(true, SERVO_UP_MS);
+  vTaskDelay(pdMS_TO_TICKS(SERVO_BOOT_HOLD_MS));
+  if (ok) {
+    Serial.println("[SERVO] ทดสอบตอนบูต: ลดธงลง...");
+    ok = servoSpin(false, SERVO_DOWN_MS);
+  }
+  Serial.println(ok ? "[SERVO] ทดสอบตอนบูตเสร็จ ธงอยู่ด้านล่าง"
+                    : "[SERVO] ทดสอบตอนบูตถูกยกเลิก (e-stop/OTA) ถ้าธงค้างด้านบน ให้หมุนลงด้วยมือ");
+}
+
 // ตอนเปิดเครื่องถือว่าป้ายลงอยู่ ถ้าไม่ใช่ ให้หมุนป้ายลงด้วยมือก่อนเปิด
 void servoTask(void *) {
   int target = SIGN_DOWN_DEG;
@@ -241,6 +279,7 @@ void servoTask(void *) {
   uint32_t moveStartMs = 0;
   bool stopped = false;
   ledcWrite(SERVO_PIN, 0);
+  if (SERVO_BOOT_TEST) servoBootTest();
   for (;;) {
     int deg;
     if (xQueueReceive(servoQueue, &deg, pdMS_TO_TICKS(20)) == pdTRUE) target = deg;
@@ -258,7 +297,7 @@ void servoTask(void *) {
       moveStartMs = millis();
       moving = true;
     }
-    if (moving && millis() - moveStartMs >= SERVO_MOVE_MS) {
+    if (moving && millis() - moveStartMs >= (movingTo == SIGN_UP_DEG ? SERVO_UP_MS : SERVO_DOWN_MS)) {
       ledcWrite(SERVO_PIN, 0);
       current = movingTo;
       moving = false;
