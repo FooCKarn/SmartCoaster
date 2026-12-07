@@ -782,6 +782,7 @@ a:focus-visible, button:focus-visible {
   transition: background 0.15s;
 }
 .hb-bar.met { background: var(--aqua-deep); }
+.hb-static .hb-bar { animation: none; }
 .hb-col:hover .hb-bar, .hb-col:focus-visible .hb-bar { background: var(--ink); }
 .hb-xs { display: flex; gap: 14px; padding: 8px 6px 0; }
 .hb-xs span { flex: 1; min-width: 0; text-align: center; font-size: 0.74rem; color: var(--muted); }

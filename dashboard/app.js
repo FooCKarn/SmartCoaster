@@ -542,11 +542,19 @@ function setStatusRow(iconBoxId, dotId, level) {
 // ============================================================================
 // 3. UI RENDER FUNCTIONS
 // ============================================================================
+// เขียน innerHTML เฉพาะเมื่อเนื้อหาเปลี่ยนจริง (ไม่งั้น DOM ถูกสร้างใหม่ทุกครั้งที่มีข้อมูลเข้า → หน้าเว็บกระพริบ)
+function setHtmlIfChanged(el, html) {
+  if (!el || el._lastHtml === html) return false;
+  el._lastHtml = html;
+  el.innerHTML = html;
+  return true;
+}
+
 function renderWeekBars(mlList) {
   const el = $("weekBars");
   if (!el) return;
   if (!mlList.length) {
-    el.innerHTML = '<div class="hb-empty">No history yet</div>';
+    setHtmlIfChanged(el, '<div class="hb-empty">No history yet</div>');
     return;
   }
   const n = mlList.length;
@@ -565,7 +573,9 @@ function renderWeekBars(mlList) {
   const pos = (ml) => (ml / top) * 100;
 
   // วาดกราฟแท่งยอดดื่ม 7 วัน: แกน y, เส้นเป้าหมาย, แท่งของแต่ละวัน และ tooltip
-  el.innerHTML = `
+  // แอนิเมชันแท่งโตขึ้นเล่นแค่ครั้งแรก ครั้งต่อไปไม่เล่นซ้ำ (ไม่ให้แท่งยุบแล้วโตใหม่ทุกครั้งที่อัปเดต)
+  if (el._lastHtml && el.querySelector(".hb-col")) el.classList.add("hb-static");
+  setHtmlIfChanged(el, `
     <div class="hb-y">${ticks.map((t) => `<span style="bottom:${pos(t)}%">${t.toLocaleString()}</span>`).join("")}</div>
     <div class="hb-main">
       <div class="hb-plot">
@@ -578,7 +588,7 @@ function renderWeekBars(mlList) {
           </div>`).join("")}
       </div>
       <div class="hb-xs">${days.map((d) => `<span>${d.short}</span>`).join("")}</div>
-    </div>`;
+    </div>`);
 }
 
 // วาดหน้า Dashboard: ความคืบหน้าเทียบเป้า, น้ำหนักแก้ว, การดื่มล่าสุด, สถานะ AI / โต๊ะ / ป้ายเตือน
@@ -681,7 +691,7 @@ function renderDashboardPage(v) {
 
   // รายการการดื่ม / เติมน้ำ
   if ($("sipLogList") && v.sips) {
-    $("sipLogList").innerHTML = v.sips
+    setHtmlIfChanged($("sipLogList"), v.sips
       .map(
         (s) => `
       <li class="sip-item${s.type === "refill" ? " is-refill" : ""}">
@@ -693,7 +703,7 @@ function renderDashboardPage(v) {
         <span class="sip-amount mono">+${s.ml} ml</span>
       </li>`
       )
-      .join("");
+      .join(""));
   }
 }
 
@@ -780,7 +790,7 @@ function renderSensorsPage(v, historyRows = []) {
       chartRoom.data.datasets[0].data = historyRows.map((r) => r.temp);
       chartRoom.data.datasets[1].data = historyRows.map((r) => r.rh);
       if (roomScroller) roomScroller.refresh();
-      else chartRoom.update();
+      else chartRoom.update("none");
     }
   }
 }
