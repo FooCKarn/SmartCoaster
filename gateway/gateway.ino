@@ -697,6 +697,8 @@ void nodeTask(void *) {
     bool firstDup = false;
     if (isDuplicate(m, &firstDup)) {
       if (firstDup) linkStatFor(m).retried++;
+      if (firstDup) Serial.printf("[E4] ค่าซ้ำ node%u seq=%lu (ACK รอบก่อนหาย node เลยส่งซ้ำ) → ตอบ ACK แต่ไม่บันทึกซ้ำ\n",
+                                  m.node_id, (unsigned long)m.seq);
       Lock l; S.dupCount++; continue;
     }
     LinkStat &linkSt = linkStatFor(m);
@@ -817,6 +819,14 @@ void sensorTask(void *) {
         S.quiet = QUIET_START_H < QUIET_END_H ? (h >= QUIET_START_H && h < QUIET_END_H)
                                               : (h >= QUIET_START_H || h < QUIET_END_H);
       }
+    }
+    // E2 หลักฐานใน Serial: ISR (onMotion) แค่นับ ห้าม Serial ใน ISR → task นี้มาอ่านทีหลังแล้วพิมพ์ให้
+    static uint32_t seenMotion = 0;
+    uint32_t mc = motionCount;
+    if (mc != seenMotion) {
+      Serial.printf("[E2] PIR interrupt +%lu (รวม %lu ครั้ง) ISR นับไว้ → sensorTask อ่านทีหลัง\n",
+                    (unsigned long)(mc - seenMotion), (unsigned long)mc);
+      seenMotion = mc;
     }
     vTaskDelayUntil(&wake, pdMS_TO_TICKS(SENSE_EVERY_MS));
   }
