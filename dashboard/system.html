@@ -117,8 +117,10 @@ const fmtDur = (s) => {
 const kb = (b) => (b == null ? "–" : (Number(b) / 1024).toFixed(1) + " KB");
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function setPill(el, cls, text) { el.className = "pill " + cls; el.textContent = text; }
+// เขียน innerHTML เฉพาะเมื่อเนื้อหาเปลี่ยน (ไม่สร้าง DOM ใหม่ทุก 5 วิ → ไม่กระพริบ / ไม่หลุด selection)
+function setHtml(el, html) { if (el._lastHtml !== html) { el._lastHtml = html; el.innerHTML = html; } }
 function kv(el, rows) {
-  el.innerHTML = rows.filter(Boolean).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  setHtml(el, rows.filter(Boolean).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join(""));
 }
 
 function renderGw() {
@@ -175,10 +177,10 @@ function renderLogs() {
   const only = $("onlyWarn").checked;
   const rows = logs.filter((r) => !only || r.lvl === "W" || r.lvl === "E");
   $("logCount").textContent = `${rows.length} รายการ`;
-  $("logBody").innerHTML = rows.map((r) =>
+  setHtml($("logBody"), rows.map((r) =>
     `<tr class="${esc(r.lvl)}"><td class="t">${fmtTime(r.ts)}${r.ts_unsync ? " *" : ""}</td><td class="l">${esc(r.lvl)}</td>` +
     `<td>${esc(r.msg)}</td><td class="t muted">${fmtDur(r.up_s)}</td></tr>`).join("") ||
-    `<tr><td colspan="4" class="muted">ยังไม่มี log (ต้องแฟลช gateway เวอร์ชัน 5 ธ.ค. ขึ้นไป)</td></tr>`;
+    `<tr><td colspan="4" class="muted">ยังไม่มี log (ต้องแฟลช gateway เวอร์ชัน 5 ธ.ค. ขึ้นไป)</td></tr>`);
 }
 $("onlyWarn").addEventListener("change", renderLogs);
 setInterval(() => { renderGw(); renderNode(); }, 5000);
