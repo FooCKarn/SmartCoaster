@@ -1189,7 +1189,7 @@ void pushStatus(bool online) {
 // 5 ธ.ค.: เหตุที่ Wi-Fi หลุด/ต่อไม่ติด (จาก driver) ไว้ดูใน log ว่าเป็นรหัสผ่านผิด / หา AP ไม่เจอ / สัญญาณ
 volatile uint16_t wifiLastReason = 0;
 uint32_t wifiDownSinceMs = 0;
-const uint32_t WIFI_KICK_MS = 30000;   // หลุดเกิน 30 วิ → ต่อใหม่ทั้งหมด ทุก 30 วิ (นานพอให้ hotspot ช้า ๆ ต่อเสร็จ)
+const uint32_t WIFI_KICK_MS = 300000;   // หลุดเกิน 30 วิ → ต่อใหม่ทั้งหมด ทุก 30 วิ (นานพอให้ hotspot ช้า ๆ ต่อเสร็จ)
 void onWifiDisconnected(arduino_event_id_t, arduino_event_info_t info) {
   uint16_t r = info.wifi_sta_disconnected.reason;
   static uint16_t lastLogged = 0;
