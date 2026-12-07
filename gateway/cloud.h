@@ -216,6 +216,9 @@ bool storeAppend(const UpItem &it) {
   f.print(String(it.path) + "\t" + it.key + "\t" + it.body + "\n");
   f.close();
   storeCount++;
+  if (storeCount == 1 || storeCount % 20 == 0)   // E4 หลักฐานใน Serial (ไม่พิมพ์ทุกแถว)
+    Serial.printf("[E4] ส่งขึ้น cloud ไม่ได้ → เก็บลง flash (LittleFS) ค้าง %lu รายการ เน็ตกลับมาจะส่งต่อเอง\n",
+                  (unsigned long)storeCount);
   return true;
 }
 
