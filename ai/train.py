@@ -15,7 +15,9 @@ gateway ใช้ค่าความเสี่ยงนี้ตัดสิ
 
   2) มีข้อมูลจริงแล้ว (หลังเปิดระบบเก็บข้อมูลหลายวัน):
        Firebase console → Realtime Database → ⋮ → Export JSON  (ได้ไฟล์ เช่น smartcoaster-export.json)
-       python ai/train.py --firebase smartcoaster-export.json
+       python ai/train.py --firebase smartcoaster-export.json            # วัดผลอย่างเดียว (แบ่งตามวัน)
+       python ai/train.py --firebase smartcoaster-export.json --write    # เขียน ai_model.h ด้วย
+     ผลวัด 7 ธ.ค.: ข้อมูลจริงยังน้อยเกิน โมเดลไม่ชนะ baseline → ดู docs/ai-real-data-eval.md
      ถ้าข้อมูลจริงยังน้อย เติมข้อมูลจำลองผสมได้:
        python ai/train.py --firebase smartcoaster-export.json --mix-synthetic
        python ai/train.py --firebase smartcoaster-export.json --with-imputed export   # รวม /readings_imputed
@@ -113,7 +115,16 @@ def simulate(days=60, seed=1):
 
 
 # ---------------------------------------------------------------- data: Firebase export
-def load_firebase(path, imputed_path=None):
+# 7 ธ.ค.: สร้าง feature ใหม่จากค่าดิบใน reading แทน ai_x (ai_x ถูก gateway ตัดไว้ที่ mean ± 3 SD ของชุดเทรนเดิม
+# เช่น room_rh ค้างที่ 71.7 ทั้งที่ห้องจริง 70–82 %) และคัดเฉพาะแถวที่ label เชื่อถือได้
+TZ_MIN = 7 * 60          # เวลาไทย
+DAY_START_H, DAY_END_H = 7, 22   # ตรงกับ QUIET_START_H / QUIET_END_H ของ gateway (นอกช่วงนี้ไม่ยกป้ายอยู่แล้ว)
+MIN_COVER_MIN = 45       # ใน 60 นาทีข้างหน้าต้องมี reading อย่างน้อยเท่านี้ ไม่งั้น gateway ดับ → ไม่รู้ว่าดื่มไหม
+
+
+def load_firebase(path, imputed_path=None, label="need60", since=None):
+    """คืน X, y, T(นาที), D(วันที่ไทย 'YYYY-MM-DD') — 1 แถวต่อนาที เฉพาะ node 1, ไม่รวม demo/sim"""
+    import datetime as dt
     with open(path, encoding="utf-8") as f:
         db = json.load(f)
     src = list((db.get("readings") or {}).values())
@@ -123,33 +134,49 @@ def load_firebase(path, imputed_path=None):
         imp = list((imp_db.get("readings_imputed") or {}).values())
         print(f"รวมแถวที่เติม (imputed) {len(imp)} แถว")
         src += imp
-    readings = [r for r in src
-                if isinstance(r, dict) and isinstance(r.get("ai_x"), list)
-                and len(r["ai_x"]) == len(FEATURES) and not r.get("demo") and not r.get("sim") and r.get("ts")]
+    by_min = {}
+    for r in sorted((r for r in src if isinstance(r, dict) and r.get("ts") and not r.get("demo")
+                     and not r.get("sim") and r.get("node_id", 1) == 1), key=lambda r: r["ts"]):
+        by_min[int(r["ts"] // 60000)] = r          # แถวสุดท้ายของแต่ละนาที
     drinks = sorted((float(v["ts"]), float(v.get("ml", 0)))
                     for v in (db.get("drinks") or {}).values()
                     if isinstance(v, dict) and v.get("ts") and not v.get("demo") and not v.get("sim"))
-    if not readings:
-        sys.exit("ไม่พบ readings ที่มี ai_x ในไฟล์ export (gateway เวอร์ชันใหม่ต้องรันเก็บข้อมูลก่อน และต้องปิด VIDEO_MODE)")
-    readings.sort(key=lambda r: r["ts"])
-    last_ts = readings[-1]["ts"]
-    X, y, T = [], [], []
+    if not by_min:
+        sys.exit("ไม่พบ readings ในไฟล์ export (ต้องปิด VIDEO_MODE ตอนเก็บข้อมูล)")
     dts = np.array([d[0] for d in drinks]) if drinks else np.zeros(0)
     dml = np.array([d[1] for d in drinks]) if drinks else np.zeros(0)
-    for r in readings:
-        ts = float(r["ts"])
-        if ts + HORIZON_MIN * 60000 > last_ts:
-            break  # ยังไม่รู้อนาคตครบ 1 ชม.
-        x = [float("nan") if v is None else float(v) for v in r["ai_x"]]
-        if any(math.isnan(v) for v in x):
+    have = set(by_min)
+    X, y, T, D = [], [], [], []
+    for m in sorted(by_min):
+        r = by_min[m]
+        lm = m + TZ_MIN
+        if not (DAY_START_H <= (lm % 1440) // 60 < DAY_END_H):
             continue
-        mask = (dts > ts) & (dts <= ts + HORIZON_MIN * 60000)
-        future = dml[mask].sum()
-        X.append(x)
-        y.append(1.0 if future < need_ml(x[3]) else 0.0)
-        T.append(ts / 60000)
-    print(f"Firebase: readings ที่ใช้ได้ {len(X)} จุด, drinks {len(drinks)} ครั้ง")
-    return np.array(X, float), np.array(y, float), np.array(T, float)
+        day = dt.datetime.fromtimestamp(lm // 1440 * 86400, dt.timezone.utc).strftime("%Y-%m-%d")
+        if since and day < since:
+            continue
+        if any(r.get(k) is None for k in ("room_t", "room_rh", "sound_p2p")):
+            continue
+        if sum((m + k) in have for k in range(1, HORIZON_MIN + 1)) < MIN_COVER_MIN:
+            continue
+        ax = r.get("ai_x") if isinstance(r.get("ai_x"), list) else []
+        x = [min(float(r.get("mins_since_drink") or 0), 240.0),
+             max(float(ax[1]) if len(ax) > 1 and ax[1] is not None else 0.0, 0.0),
+             float(r.get("ml_today") or 0), float(r["room_t"]), float(r["room_rh"]),
+             1.0 if r.get("present") else 0.0, max(float(r["sound_p2p"]), 0.0)]
+        ts = float(r["ts"])
+        if label == "nodrink30":   # 30 นาทีข้างหน้าไม่ได้ยกดื่มเลย
+            y.append(0.0 if ((dts > ts) & (dts <= ts + 30 * 60000)).any() else 1.0)
+        else:                      # need60 (เดิม): 60 นาทีข้างหน้าดื่มน้อยกว่า need_ml
+            future = dml[(dts > ts) & (dts <= ts + HORIZON_MIN * 60000)].sum()
+            y.append(1.0 if future < need_ml(x[3]) else 0.0)
+        X.append(x); T.append(float(m)); D.append(day)
+    print(f"Firebase: {len(X)} นาที (กลางวัน {DAY_START_H}–{DAY_END_H} น., มีข้อมูลอนาคต ≥ {MIN_COVER_MIN}/60 นาที), "
+          f"drinks {len(drinks)} ครั้ง, label = {label}")
+    for d in sorted(set(D)):
+        idx = [i for i, v in enumerate(D) if v == d]
+        print(f"  {d}: {len(idx)} แถว, 'เสี่ยง' {int(sum(y[i] for i in idx))}")
+    return np.array(X, float), np.array(y, float), np.array(T, float), np.array(D)
 
 
 # ---------------------------------------------------------------- data: CSV จาก ai/make_dataset.py
@@ -169,15 +196,17 @@ def load_csv(path):
 
 
 # ---------------------------------------------------------------- model
-def fit_logreg(X, y, l2=1e-2, lr=0.2, epochs=3000):
+def fit_logreg(X, y, l2=1e-2, lr=0.2, epochs=3000, balance=False):
+    """balance=True: ถ่วงน้ำหนักคลาสให้เท่ากัน (ข้อมูลจริง 'เสี่ยง' ~90 % ถ้าไม่ถ่วง โมเดลจะตอบ 'เสี่ยง' ตลอด)"""
     mean, std = X.mean(0), X.std(0)
     std[std < 1e-6] = 1.0
     Z = (X - mean) / std
     w = np.zeros(X.shape[1]); b = 0.0
-    n = len(y)
+    n = len(y); npos = y.sum()
+    sw = np.where(y == 1, n / (2 * npos), n / (2 * (n - npos))) if balance and 0 < npos < n else np.ones(n)
     for _ in range(epochs):
         p = 1 / (1 + np.exp(-(Z @ w + b)))
-        g = p - y
+        g = (p - y) * sw
         w -= lr * (Z.T @ g / n + l2 * w)
         b -= lr * g.mean()
     return mean, std, w, b
@@ -189,23 +218,114 @@ def predict(model, X):
     return 1 / (1 + np.exp(-(((X - mean) / std) @ w + b)))
 
 
-# พิมพ์ accuracy / precision / recall / F1 และ confusion matrix ที่ threshold thr
+def confusion(y, yhat):
+    yhat = np.asarray(yhat, bool)
+    tp = int((yhat & (y == 1)).sum()); tn = int((~yhat & (y == 0)).sum())
+    fp = int((yhat & (y == 0)).sum()); fn = int((~yhat & (y == 1)).sum())
+    return tp, fp, fn, tn
+
+
+def balanced_acc(y, yhat):
+    tp, fp, fn, tn = confusion(y, yhat)
+    return (tp / max(tp + fn, 1) + tn / max(tn + fp, 1)) / 2
+
+
+# พิมพ์ accuracy / precision / recall / F1 / balanced accuracy และ confusion matrix
+# (ทำนาย "เสี่ยง" เมื่อ p ≥ thr; ถ้าส่ง yhat ที่เป็น 0/1 มา thr=0.5 ก็ได้ผลเดียวกัน)
 def report(name, y, p, thr=0.5):
-    yhat = p >= thr
-    # นับ TP / TN / FP / FN
-    tp = int(((yhat == 1) & (y == 1)).sum()); tn = int(((yhat == 0) & (y == 0)).sum())
-    fp = int(((yhat == 1) & (y == 0)).sum()); fn = int(((yhat == 0) & (y == 1)).sum())
+    tp, fp, fn, tn = confusion(y, np.asarray(p) >= thr)
     acc = (tp + tn) / max(len(y), 1)
-    prec = tp / max(tp + fp, 1); rec = tp / max(tp + fn, 1)
+    prec = tp / max(tp + fp, 1); rec = tp / max(tp + fn, 1); spec = tn / max(tn + fp, 1)
     f1 = 2 * prec * rec / max(prec + rec, 1e-9)
-    print(f"  {name:<28} acc={acc:.3f}  precision={prec:.3f}  recall={rec:.3f}  F1={f1:.3f}"
-          f"   [TP={tp} FP={fp} FN={fn} TN={tn}]")
+    print(f"  {name:<34} acc={acc:.3f}  P={prec:.3f}  R={rec:.3f}  F1={f1:.3f}  bal.acc={(rec + spec) / 2:.3f}"
+          f"  ยกป้าย={(tp + fp) / max(len(y), 1):.0%}   [TP={tp} FP={fp} FN={fn} TN={tn}]")
     return acc
+
+
+def pick_threshold(y, p):
+    """threshold ที่ balanced accuracy สูงสุด — ต้องเรียกกับข้อมูล train/validation เท่านั้น ห้ามใช้ชุด test"""
+    best_t, best_s = 0.5, -1.0
+    for t in np.round(np.arange(0.05, 0.951, 0.01), 2):
+        s = balanced_acc(y, p >= t)
+        if s > best_s + 1e-9:
+            best_t, best_s = float(t), s
+    return best_t, best_s
+
+
+def load_header_model(path):
+    """อ่านโมเดลที่ใช้อยู่ใน gateway/ai_model.h (ไว้เทียบเป็น baseline) + AI_P_UP จาก gateway.ino"""
+    import re
+    txt = open(path, encoding="utf-8").read()
+    arr = lambda name: np.array([float(v) for v in re.search(name + r"\[AI_N_FEATURES\]\s*=\s*\{([^}]*)\}", txt)
+                                 .group(1).replace("f", "").split(",")])
+    b = float(re.search(r"AI_B\s*=\s*([-0-9.e]+)f", txt).group(1))
+    up = 0.70
+    ino = os.path.join(os.path.dirname(path), "gateway.ino")
+    if os.path.exists(ino):
+        m = re.search(r"AI_P_UP\s*=\s*([0-9.]+)f", open(ino, encoding="utf-8").read())
+        if m: up = float(m.group(1))
+    return (arr("AI_MEAN"), arr("AI_STD"), arr("AI_W"), b), up
+
+
+def clamp_like_gateway(model, X):
+    """computeFeaturesLocked() ตัด feature 1..6 ไว้ที่ mean ± 3 SD ของโมเดล"""
+    mean, std = model[0], model[1]
+    Xc = X.copy()
+    Xc[:, 1:] = np.clip(X[:, 1:], (mean - 3 * std)[1:], (mean + 3 * std)[1:])
+    return Xc
+
+
+def eval_real(X, y, D, test_from, out_path, write, feats):
+    """ข้อมูลจริง: แบ่งตามวัน (test = วันที่ ≥ test_from), เลือก threshold ด้วย leave-one-day-out บนวัน train เท่านั้น"""
+    idx = [FEATURES.index(f) for f in feats]
+    tr, te = D < test_from, D >= test_from
+    if tr.sum() < 20 or te.sum() < 5:
+        sys.exit(f"แบ่งไม่ได้: train {tr.sum()} / test {te.sum()} แถว (ลองเปลี่ยน --test-from)")
+    Xtr, ytr, Dtr, Xte, yte = X[tr], y[tr], D[tr], X[te], y[te]
+    print(f"\ntrain = {', '.join(sorted(set(Dtr)))} ({len(ytr)} แถว, 'ไม่เสี่ยง' {int((ytr == 0).sum())})")
+    print(f"test  = {', '.join(sorted(set(D[te])))} ({len(yte)} แถว, 'ไม่เสี่ยง' {int((yte == 0).sum())})")
+    print(f"feature: {', '.join(feats)}")
+    # threshold: ทำนายแต่ละวัน train ด้วยโมเดลที่เทรนจากวัน train อื่น (out-of-fold) แล้วเลือกจากตรงนั้น
+    oof = np.full(len(ytr), np.nan)
+    for d in sorted(set(Dtr)):
+        k = Dtr == d
+        if (~k).sum() == 0 or len(set(ytr[~k])) < 2:
+            continue
+        oof[k] = predict(fit_logreg(Xtr[~k][:, idx], ytr[~k], epochs=1500, balance=True), Xtr[k][:, idx])
+    ok = ~np.isnan(oof)
+    thr, s = pick_threshold(ytr[ok], oof[ok]) if ok.any() else (0.5, float("nan"))
+    print(f"threshold (เลือกจาก train แบบ leave-one-day-out) = {thr:.2f}  (balanced acc บน train = {s:.3f})")
+    model = fit_logreg(Xtr[:, idx], ytr, epochs=1500, balance=True)
+    print("\nผลบนชุด test (วันที่โมเดลไม่เคยเห็น):")
+    acc = report("AI เทรนใหม่ (ข้อมูลจริง)", yte, predict(model, Xte[:, idx]), thr)
+    hdr = os.path.normpath(out_path)
+    if os.path.exists(hdr):
+        old, up = load_header_model(hdr)
+        report(f"AI ที่ใช้อยู่ (ai_model.h, p ≥ {up:.2f})", yte, predict(old, clamp_like_gateway(old, Xte)), up)
+    report("กฎ: ไม่ดื่ม > 45 นาที", yte, (Xte[:, 0] > 45).astype(float))
+    report("ยกป้ายตลอด (เสี่ยงเสมอ)", yte, np.ones(len(yte)))
+    print("\nน้ำหนัก (หลัง standardize, + = เพิ่มความเสี่ยง):")
+    for n, wi in sorted(zip(feats, model[2]), key=lambda t: -abs(t[1])):
+        print(f"  {n:<18} {wi:+.3f}")
+    if not write:
+        print("\nไม่ได้เขียน ai_model.h (ข้อมูลจริงเขียนเฉพาะเมื่อใส่ --write และควรชนะ baseline บน test ก่อน)")
+        return
+    # ขยายกลับเป็น 7 feature ตามลำดับที่ gateway ใช้ (feature ที่ไม่ได้เลือก น้ำหนัก = 0)
+    mean, std, w, b = model
+    M, S, W = np.zeros(len(FEATURES)), np.ones(len(FEATURES)), np.zeros(len(FEATURES))
+    M[:] = X.mean(0); S[:] = np.where(X.std(0) < 1e-6, 1, X.std(0))
+    for j, i in enumerate(idx):
+        M[i], S[i], W[i] = mean[j], std[j], w[j]
+    write_header((M, S, W, b), hdr, f"firebase real data (train < {test_from})", len(ytr), acc)
+    print(f"ตั้ง AI_P_UP ใน gateway.ino = {thr:.2f}")
 
 
 def write_header(model, path, source, n_train, test_acc):
     mean, std, w, b = model
-    arr = lambda a: ", ".join(f"{v:.6g}f" for v in a)
+    def lit(v):  # "0f" ไม่ใช่ float literal ใน C ต้องเป็น "0.0f"
+        t = f"{v:.6g}"
+        return (t if any(c in t for c in ".en") else t + ".0") + "f"
+    arr = lambda a: ", ".join(lit(v) for v in a)
     names = ", ".join(f'"{n}"' for n in FEATURES)
     src = f"""// gateway/ai_model.h — สร้างอัตโนมัติโดย ai/train.py (อย่าแก้มือ ให้รัน train.py ใหม่)
 // โมเดล: logistic regression ทำนายความเสี่ยงว่า {HORIZON_MIN} นาทีข้างหน้าจะดื่มน้ำไม่พอ
@@ -221,7 +341,7 @@ static const float AI_MEAN[AI_N_FEATURES] = {{{arr(mean)}}};
 static const float AI_STD[AI_N_FEATURES]  = {{{arr(std)}}};
 // น้ำหนักและ bias ของ logistic regression: p = sigmoid(Σ w·x + b)
 static const float AI_W[AI_N_FEATURES]    = {{{arr(w)}}};
-static const float AI_B = {b:.6g}f;
+static const float AI_B = {lit(b)};
 // ชื่อชุดข้อมูลที่ใช้เทรน
 static const char *const AI_TRAINED_ON = "{source}";
 
@@ -246,17 +366,29 @@ def main():
     ap.add_argument("--with-imputed", metavar="JSON|export", help="รวมแถวที่เติมช่วงข้อมูลหาย (tools/impute_gaps.py) เข้าการเทรน")
     ap.add_argument("--mix-synthetic", action="store_true", help="ผสมข้อมูลจำลองเข้ากับข้อมูลจริง")
     ap.add_argument("--days", type=int, default=60, help="จำนวนวันที่จำลอง (default 60)")
+    ap.add_argument("--label", choices=["need60", "nodrink30"], default="need60",
+                    help="(ข้อมูลจริง) need60 = 60 นาทีหน้าดื่ม < need_ml (เดิม), nodrink30 = 30 นาทีหน้าไม่ดื่มเลย")
+    ap.add_argument("--since", default="2026-12-04", help="(ข้อมูลจริง) ใช้เฉพาะวันที่ ≥ นี้ (เวลาไทย)")
+    ap.add_argument("--test-from", default="2026-12-06", help="(ข้อมูลจริง) วันที่ ≥ นี้เป็นชุด test")
+    ap.add_argument("--features", default=",".join(FEATURES), help="(ข้อมูลจริง) feature ที่ใช้ คั่นด้วย ,")
+    ap.add_argument("--write", action="store_true", help="(ข้อมูลจริง) เขียน gateway/ai_model.h ด้วย")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "gateway", "ai_model.h"))
     a = ap.parse_args()
     if not a.synthetic and not a.firebase and not a.csv:
         ap.error("เลือก --csv <dataset.csv>, --synthetic หรือ --firebase <export.json>")
+
+    # ข้อมูลจริงล้วน: แบ่งตามวัน + class weight + เลือก threshold จาก train (ดู docs/ai-real-data-eval.md)
+    if a.firebase and not a.csv and not a.synthetic and not a.mix_synthetic:
+        X, y, T, D = load_firebase(a.firebase, a.with_imputed, a.label, a.since)
+        eval_real(X, y, D, a.test_from, a.out, a.write, [f.strip() for f in a.features.split(",")])
+        return
 
     # รวมข้อมูลจากทุกแหล่งที่เลือกเป็นชุดเดียว
     parts, source = [], []
     if a.csv:
         parts.append(load_csv(a.csv)); source.append(os.path.basename(a.csv))
     if a.firebase:
-        parts.append(load_firebase(a.firebase, a.with_imputed)); source.append("firebase")
+        parts.append(load_firebase(a.firebase, a.with_imputed, a.label, a.since)[:3]); source.append("firebase")
     if a.synthetic or a.mix_synthetic:
         parts.append(simulate(a.days)); source.append(f"synthetic {a.days} days")
     X = np.vstack([p[0] for p in parts]); y = np.concatenate([p[1] for p in parts])
