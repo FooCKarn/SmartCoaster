@@ -8,6 +8,8 @@
 //   - ถ้า "เห็นการยกแก้วขึ้นแล้ววางกลับ" (น้ำหนักตก < cupMinG แล้วกลับมา) ถือเป็นหลักฐานว่าดื่ม:
 //       น้ำลด ≥ sipMinG → นับเป็นการดื่ม (แม้ < drinkMinG)
 //       น้ำไม่ลดเลย (< sipMinG) → EV_CUP_BACK (ไม่มีปริมาณ) gateway ใช้ลดธงที่ยกค้างอยู่
+//   - 7 ธ.ค.: "เติมน้ำ" แล้วไม่กี่นาทีน้ำหนักกลับลงไปเท่าเดิมเป๊ะ โดยไม่เห็นการยกแก้ว = มีของ/มือวางทับแล้วเอาออก
+//       → EV_REFILL_UNDO ไม่นับเป็นการดื่ม (ข้อมูลจริง 6 ธ.ค. ตี 2–3 นับดื่มปลอม 168 + 271 ml)
 #pragma once
 #include <math.h>
 
@@ -19,10 +21,12 @@ struct DrinkConfig {
   float drinkMaxG   = 600;   // ลดลงเกินนี้ = เปลี่ยนแก้ว ไม่นับ
   float refillMinG  = 30;    // เพิ่มขึ้นอย่างน้อยเท่านี้ = เติมน้ำ
   float sipMinG     = 5;     // เห็นการยกแก้วแล้ววางกลับ + ลดอย่างน้อยเท่านี้ = จิบหนึ่งครั้ง (แม้ < drinkMinG)
+  int   undoReadings = 36;   // เติมน้ำแล้วภายในกี่ค่า (node ส่งทุก 5 วิ → 3 นาที) ถ้าน้ำหนักกลับไปเท่าเดิม = ของวางทับ ไม่ใช่ดื่ม
+  float undoTolG    = 10;    // "เท่าเดิม" = ห่างจากน้ำหนักก่อนเติมไม่เกินนี้
 };
 
 // เหตุการณ์ที่ตัวตรวจจับการดื่มส่งออกมา
-enum DrinkEvent { EV_NONE = 0, EV_DRINK, EV_REFILL, EV_CUP_LIFTED, EV_CUP_PLACED, EV_CUP_CHANGED, EV_CUP_BACK };
+enum DrinkEvent { EV_NONE = 0, EV_DRINK, EV_REFILL, EV_CUP_LIFTED, EV_CUP_PLACED, EV_CUP_CHANGED, EV_CUP_BACK, EV_REFILL_UNDO };
 
 // แปลงเหตุการณ์เป็นชื่อสั้นสำหรับ log / Firebase
 static inline const char *drinkEventName(DrinkEvent e) {
@@ -33,6 +37,7 @@ static inline const char *drinkEventName(DrinkEvent e) {
     case EV_CUP_PLACED:  return "placed";
     case EV_CUP_CHANGED: return "cup_changed";
     case EV_CUP_BACK:    return "cup_back";
+    case EV_REFILL_UNDO: return "refill_undo";
     default:             return "none";
   }
 }
@@ -46,6 +51,7 @@ class DrinkDetector {
   DrinkEvent update(float w, float *amountG) {
     if (amountG) *amountG = 0;
     if (isnan(w)) return EV_NONE;                 // HX711 ไม่ตอบ ข้ามไป
+    if (sinceRefill_ < 100000) sinceRefill_++;
 
     if (w < cfg.cupMinG) {                        // ไม่มีแก้ว
       bool was = present_;
@@ -68,6 +74,12 @@ class DrinkDetector {
     if (isnan(ref_)) { ref_ = level; lifted_ = false; return ev; } // แก้วแรก
 
     float d = ref_ - level;                       // + = ลดลง
+    if (d >= cfg.drinkMinG && !lifted_ && !isnan(refillFrom_) && sinceRefill_ <= cfg.undoReadings &&
+        fabsf(level - refillFrom_) <= cfg.undoTolG && fabsf(d - refillAmt_) <= cfg.undoTolG + 0.1f * refillAmt_) {
+      ref_ = level; refillFrom_ = NAN;            // ของที่วางทับถูกเอาออก กลับไปน้ำหนักเดิม ไม่ใช่การดื่ม
+      if (amountG) *amountG = d;
+      return EV_REFILL_UNDO;
+    }
     if (d >= cfg.drinkMinG && d <= cfg.drinkMaxG) {
       ref_ = level; lifted_ = false;
       if (amountG) *amountG = d;
@@ -78,6 +90,7 @@ class DrinkDetector {
       return EV_CUP_CHANGED;
     }
     if (-d >= cfg.refillMinG) {
+      refillFrom_ = ref_; refillAmt_ = -d; sinceRefill_ = 0;
       ref_ = level; lifted_ = false;
       if (amountG) *amountG = -d;
       return EV_REFILL;
@@ -106,4 +119,7 @@ class DrinkDetector {
   int   run_ = 0;
   float last_ = NAN;
   float ref_ = NAN;
+  float refillFrom_ = NAN;   // น้ำหนักก่อนเติมครั้งล่าสุด (ไว้จับ EV_REFILL_UNDO)
+  float refillAmt_ = 0;
+  int   sinceRefill_ = 100000;
 };
