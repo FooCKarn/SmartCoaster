@@ -485,6 +485,7 @@ if (currentPage === "sensors" && hasChart) {
             borderColor: "#facc15",
             backgroundColor: "rgba(250, 204, 21, 0.15)",
             tension: 0.25,
+            yAxisID: "yT",
           },
           {
             label: "Humidity (%)",
@@ -492,6 +493,7 @@ if (currentPage === "sensors" && hasChart) {
             borderColor: "#0284c7",
             backgroundColor: "rgba(2, 132, 199, 0.1)",
             tension: 0.25,
+            yAxisID: "yH",
           },
         ],
       },
@@ -501,7 +503,21 @@ if (currentPage === "sensors" && hasChart) {
         animation: false,
         scales: {
           x: { ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } },
-          y: { grid: { color: "#f1f5f9" } },
+          // แยกแกน: อุณหภูมิ (°C) ซ้าย, ความชื้น (%) ขวา แต่ละแกนมีช่วงของตัวเอง
+          yT: {
+            position: "left",
+            grace: 1,
+            title: { display: true, text: "°C", color: "#ca8a04" },
+            ticks: { color: "#ca8a04", callback: (v) => `${v}°C` },
+            grid: { color: "#f1f5f9" },
+          },
+          yH: {
+            position: "right",
+            grace: 3,
+            title: { display: true, text: "%RH", color: "#0284c7" },
+            ticks: { color: "#0284c7", callback: (v) => `${v}%` },
+            grid: { drawOnChartArea: false },
+          },
         },
       },
     });
