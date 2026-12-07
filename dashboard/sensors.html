@@ -173,7 +173,7 @@
         <div class="mini-body">
           <b class="mono" id="t">– °C</b>
         </div>
-        <span class="mini-foot">Used to estimate hydration needs</span>
+        <span class="mini-foot">Input to the on-device hydration-risk model</span>
       </div>
 
       <div class="mini-card accent-blue" id="card-rh">
@@ -238,7 +238,7 @@
   </section>
 
   <!-- Bottom Section: Room Environment Chart + Embedded Architecture Health -->
-  <section class="bottom-grid" style="margin-top: 20px;">
+  <section class="bottom-grid sensor-system-stack" style="margin-top: 20px;">
     <div class="card">
       <div class="card-header">
         <div>
@@ -263,14 +263,14 @@
     <div class="card">
       <div class="card-header">
         <div>
-          <h3 class="card-title">Embedded Subsystem Status (E1–E5)</h3>
+          <h3 class="card-title">Embedded Subsystem Status (E1–E8)</h3>
           <p class="card-desc">Detailed firmware operating status · tags show which board runs each item</p>
         </div>
       </div>
       <div class="sys-specs">
         <div class="spec-row">
           <span class="spec-key">E1 · Gateway RTOS <span class="gw-tag">GATEWAY</span></span>
-          <span class="spec-val mono">FreeRTOS 4 Tasks + Queue</span>
+          <span class="spec-val mono">FreeRTOS 7 Tasks · 4 Queues + Mutex</span>
         </div>
         <div class="spec-row">
           <span class="spec-key">E2 · Motion Trigger <span class="gw-tag">GATEWAY</span></span>
@@ -278,15 +278,27 @@
         </div>
         <div class="spec-row">
           <span class="spec-key">E3 · Node Power Mode <span class="node-tag">NODE</span></span>
-          <span class="spec-val mono">Deep Sleep 10s (INA219 Verified)</span>
+          <span class="spec-val mono">Deep sleep not implemented · INA219 unverified</span>
         </div>
         <div class="spec-row">
           <span class="spec-key">E4 · Link Reliability <span class="node-tag">NODE</span> <span class="gw-tag">GATEWAY</span></span>
-          <span class="spec-val mono">ESP-NOW ACK + Store-and-Forward</span>
+          <span class="spec-val mono">ESP-NOW ACK/retry · Node RAM + gateway LittleFS buffering</span>
         </div>
         <div class="spec-row">
           <span class="spec-key">E5 · Cloud Security <span class="gw-tag">GATEWAY</span></span>
           <span class="spec-val mono">TLS + Firebase Auth + No Secrets</span>
+        </div>
+        <div class="spec-row">
+          <span class="spec-key">E6 · OTA Update <span class="node-tag">NODE</span> <span class="gw-tag">GATEWAY</span></span>
+          <span class="spec-val mono">Password-protected ArduinoOTA</span>
+        </div>
+        <div class="spec-row">
+          <span class="spec-key">E7 · On-device AI <span class="gw-tag">GATEWAY</span></span>
+          <span class="spec-val mono">Logistic regression inference on ESP32</span>
+        </div>
+        <div class="spec-row">
+          <span class="spec-key">E8 · Low-level Driver / Mesh</span>
+          <span class="spec-val mono">Not claimed · no custom bus driver or 3-node mesh</span>
         </div>
       </div>
     </div>

@@ -1,9 +1,10 @@
 const $ = (id) => document.getElementById(id);
 const currentPage = document.body.dataset.page; // "dashboard" หรือ "sensors"
 const GOAL_ML = 2000;
+const PRESENCE_CM = 80;
 const SOUND_MAX_P2P = 500; // Scale reference สำหรับคำนวณ % เสียงของ KY-038
 const SOUND_QUIET_P2P = 100; // < 100 p2p = ห้องเงียบ
-const SOUND_LOUD_P2P = 300;  // > 300 p2p = เสียงดัง/คุยอยู่ (พักแจ้งเตือน)
+const SOUND_LOUD_P2P = 300;  // > 300 p2p = high sound for dashboard display
 
 // ระดับเสียงจาก sound_p2p — ใช้ร่วมกันทั้งหน้า Sensors และหน้า Hydration ให้ตรงกัน
 function soundLevel(p2p) {
@@ -71,13 +72,13 @@ function updatePerSensorStatuses(v, deviceOnline) {
   }
 
   // เช็กว่าแต่ละเซนเซอร์ส่งค่าที่ใช้ได้มาหรือไม่
-  const hx711Ok = typeof v.weight_g === "number" && !Number.isNaN(v.weight_g);
-  const hcsr04Ok = typeof v.dist_cm === "number" && !Number.isNaN(v.dist_cm);
-  const tempOk = typeof v.room_t === "number" && !Number.isNaN(v.room_t) && v.room_t > 0;
-  const rhOk = typeof v.room_rh === "number" && !Number.isNaN(v.room_rh) && v.room_rh > 0;
-  const soundOk = typeof v.sound_p2p === "number" && !Number.isNaN(v.sound_p2p) && v.sound_p2p >= 0;
-  const rssiOk = typeof v.rssi === "number" && v.rssi !== 0;
-  const pirOk = typeof v.motion_count === "number" && !Number.isNaN(v.motion_count);
+  const hx711Ok = Number.isFinite(v.weight_g);
+  const hcsr04Ok = Number.isFinite(v.dist_cm);
+  const tempOk = Number.isFinite(v.room_t) && v.room_t > 0;
+  const rhOk = Number.isFinite(v.room_rh) && v.room_rh > 0;
+  const soundOk = Number.isFinite(v.sound_p2p) && v.sound_p2p >= 0;
+  const rssiOk = Number.isFinite(v.rssi) && v.rssi !== 0;
+  const pirOk = Number.isFinite(v.motion_count);
 
   // ตั้งป้ายของแต่ละการ์ดตามผลเช็ก
   setSensorBadge("st-hx711", null, hx711Ok);
@@ -169,7 +170,8 @@ const MOCK_DATA = {
   seq: 1532,
   ts: Date.now(),
   weight_g: 312.4,
-  dist_cm: 20,          // > 0 และ < 100 = อยู่ที่โต๊ะ (สีเขียว), -1 = ไม่อยู่ที่โต๊ะ (สีแดง)
+  dist_cm: 20,          // Ultrasonic < 80 cm contributes to presence
+  present: true,
   batt_mv: 3910,        // ~68%
   rssi: -54,
   room_t: 30,
@@ -581,7 +583,7 @@ function renderWeekBars(mlList) {
 
 // วาดหน้า Dashboard: ความคืบหน้าเทียบเป้า, น้ำหนักแก้ว, การดื่มล่าสุด, สถานะ AI / โต๊ะ / ป้ายเตือน
 function renderDashboardPage(v) {
-  const dailyMl = v.daily_ml ?? 0;
+  const dailyMl = Number.isFinite(v.daily_ml) ? v.daily_ml : 0;
   const pct = Math.min(100, Math.round((dailyMl / GOAL_ML) * 1000) / 10);
   const remain = Math.max(0, GOAL_ML - dailyMl);
 
@@ -592,51 +594,66 @@ function renderDashboardPage(v) {
     ? `${remain.toLocaleString()} ml remaining to reach your goal`
     : "Daily goal reached!";
   $("waterLevel").style.height = `${pct}%`;
-  $("hourlyRateBadge").textContent = `${v.hourly_rate ?? 150} ml/hr`;
-  $("currentWeight").textContent = `${Number(v.weight_g).toFixed(1)} g`;
+  $("hourlyRateBadge").textContent = Number.isFinite(v.hourly_rate) ? `${v.hourly_rate} ml/hr` : "– ml/hr";
+  $("currentWeight").textContent = Number.isFinite(v.weight_g) ? `${v.weight_g.toFixed(1)} g` : "– g";
 
   // เวลาและปริมาณของการดื่มครั้งล่าสุด
   $("lastSipTime").textContent = v.last_sip_ts
     ? new Date(v.last_sip_ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
     : "–";
-  $("lastSipMl").textContent = v.last_sip_ml ? `+${v.last_sip_ml} ml` : "–";
+  $("lastSipMl").textContent = Number.isFinite(v.last_sip_ml) ? `+${v.last_sip_ml} ml` : "–";
 
-  // ระดับความเสี่ยงจาก AI (ถ้าไม่มี ใช้ % ของเป้าแทน)
-  const risk = v.ai_risk || (pct >= 75 ? "normal" : pct >= 50 ? "moderate" : "high");
+  // แสดงความเสี่ยงจาก AI เท่านั้น ไม่อนุมานจากยอดดื่มรายวัน
+  const risk = v.ai_risk;
   if (risk === "normal") {
     setStatusRow("aiIconBox", "aiDot", "green");
     $("aiScore").textContent = "NORMAL";
-    $("aiStatusText").textContent = "Hydration on track";
+    $("aiStatusText").textContent = "Low predicted hydration risk";
   } else if (risk === "moderate") {
     setStatusRow("aiIconBox", "aiDot", "yellow");
     $("aiScore").textContent = "MODERATE";
-    $("aiStatusText").textContent = "Drinking less water than usual";
-  } else {
+    $("aiStatusText").textContent = "Moderate predicted hydration risk";
+  } else if (risk === "high") {
     setStatusRow("aiIconBox", "aiDot", "red");
     $("aiScore").textContent = "HIGH RISK";
-    $("aiStatusText").textContent = "High dehydration risk (drink now)";
+    $("aiStatusText").textContent = "High predicted hydration risk";
+  } else {
+    setStatusRow("aiIconBox", "aiDot", "yellow");
+    $("aiScore").textContent = "UNAVAILABLE";
+    $("aiStatusText").textContent = "AI risk data unavailable";
   }
-  if (typeof v.ai_p === "number") $("aiScore").textContent += ` (${Math.round(v.ai_p * 100)}%)`;
-  $("aiSubText").textContent = `Room temperature ${Math.round(v.room_t)}°C · Humidity ${Math.round(v.room_rh)}%`;
+  if (Number.isFinite(v.ai_p)) $("aiScore").textContent += ` (${Math.round(v.ai_p * 100)}%)`;
+  $("aiSubText").textContent = Number.isFinite(v.room_t) && Number.isFinite(v.room_rh)
+    ? `Room temperature ${Math.round(v.room_t)}°C · Humidity ${Math.round(v.room_rh)}%`
+    : "Room environment data unavailable";
 
-  // สถานะที่โต๊ะ: ไม่อยู่ (ระยะ ≥ 100 cm), อยู่แต่เสียงดัง (พักเตือน), หรืออยู่ปกติ
-  const atDesk = v.dist_cm > 0 && v.dist_cm < 100;
-  const sndLevel = soundLevel(v.sound_p2p);
-  const sndP2pText = `${v.sound_p2p ?? 0} p2p`;
+  // สถานะ presence จาก gateway (PIR หรือ ultrasonic); ใช้ระยะเป็น fallback สำหรับข้อมูลเก่า
+  const distancePresent = Number.isFinite(v.dist_cm) && v.dist_cm >= 5 && v.dist_cm < PRESENCE_CM;
+  const atDesk = typeof v.present === "boolean" ? v.present : distancePresent;
+  const distanceText = Number.isFinite(v.dist_cm) && v.dist_cm >= 0
+    ? `Distance ${Math.round(v.dist_cm)} cm`
+    : "Ultrasonic unavailable";
+  const soundAvailable = Number.isFinite(v.sound_p2p);
+  const sndLevel = soundAvailable ? soundLevel(v.sound_p2p) : null;
+  const sndP2pText = soundAvailable ? `${v.sound_p2p} p2p` : "sound data unavailable";
   if (!atDesk) {
     setStatusRow("deskIconBox", "deskDot", "red");
-    $("deskStatusText").textContent = "Away from desk (alerts disabled)";
-    $("deskSubText").textContent = "No ultrasonic presence detected";
+    $("deskStatusText").textContent = "No desk presence detected";
+    $("deskSubText").textContent = "Gateway presence flag is clear (PIR / ultrasonic)";
   } else if (sndLevel === "loud") {
     setStatusRow("deskIconBox", "deskDot", "yellow");
-    $("deskStatusText").textContent = "At desk · In conversation (alerts paused)";
-    $("deskSubText").textContent = `Distance ${Math.round(v.dist_cm)} cm · Room is noisy (${sndP2pText})`;
+    $("deskStatusText").textContent = "Desk presence · High sound level";
+    $("deskSubText").textContent = `${distanceText} · Sound is an AI input (${sndP2pText}); alerts are not paused`;
+  } else if (sndLevel === null) {
+    setStatusRow("deskIconBox", "deskDot", "yellow");
+    $("deskStatusText").textContent = "Desk presence detected";
+    $("deskSubText").textContent = `${distanceText} · ${sndP2pText}`;
   } else {
     setStatusRow("deskIconBox", "deskDot", "green");
-    $("deskStatusText").textContent = "At desk (alerts enabled)";
+    $("deskStatusText").textContent = "Desk presence detected";
     $("deskSubText").textContent = sndLevel === "quiet"
-      ? `Distance ${Math.round(v.dist_cm)} cm · Room is quiet (${sndP2pText})`
-      : `Distance ${Math.round(v.dist_cm)} cm · Normal sound (${sndP2pText})`;
+      ? `${distanceText} · Quiet sound level (${sndP2pText})`
+      : `${distanceText} · Normal sound level (${sndP2pText})`;
   }
 
   // สถานะป้ายเตือน: กดหยุดฉุกเฉิน / พร้อม / ยกป้าย / ส่ง LINE แล้ว
@@ -647,12 +664,12 @@ function renderDashboardPage(v) {
     $("alertSubText").textContent = "SG90: Off | Type c in the gateway Serial Monitor to release";
   } else if (alertState === "idle") {
     setStatusRow("alertIconBox", "alertDot", "green");
-    $("alertStatusText").textContent = "System ready (alerts enabled)";
-    $("alertSubText").textContent = "SG90: Retracted | LINE: Sent if the flag stays raised for 10 minutes";
+    $("alertStatusText").textContent = "System ready (flag retracted)";
+    $("alertSubText").textContent = "SG90: Retracted | LINE: Immediate on raise; repeat after 10 minutes if unheeded";
   } else if (alertState === "servo_up") {
     setStatusRow("alertIconBox", "alertDot", "yellow");
     $("alertStatusText").textContent = "Reminder flag raised (waiting for sip)";
-    $("alertSubText").textContent = "SG90: Raised | LINE: Will send if unheeded for 10 minutes";
+    $("alertSubText").textContent = "SG90: Raised | LINE: Sent on raise; repeat after 10 minutes if unheeded";
   } else {
     setStatusRow("alertIconBox", "alertDot", "red");
     $("alertStatusText").textContent = "LINE alert sent (30m cooldown)";
@@ -724,29 +741,34 @@ function renderWeightChart(rows) {
 // วาดหน้า Sensors: ค่าล่าสุดของทุกเซนเซอร์และกราฟย้อนหลัง
 function renderSensorsPage(v, historyRows = []) {
   renderLinkSplit(v);
-  $("w").textContent = Number.isFinite(Number(v.weight_g)) ? `${Math.round(Number(v.weight_g))} g` : "– g";
-  $("d").textContent = v.dist_cm < 0 ? "no echo" : `${Math.round(v.dist_cm)} cm`;
+  $("w").textContent = Number.isFinite(v.weight_g) ? `${Math.round(v.weight_g)} g` : "– g";
+  $("d").textContent = !Number.isFinite(v.dist_cm) ? "–" : v.dist_cm < 0 ? "no echo" : `${Math.round(v.dist_cm)} cm`;
   $("dDesc").textContent =
-    v.dist_cm > 0 && v.dist_cm < 100 ? "User detected at desk (< 100 cm)" : "No user detected at desk";
-  $("t").textContent = `${Math.round(v.room_t)} °C`;
-  $("rh").textContent = `${Math.round(v.room_rh)} %`;
-  $("snd").textContent = `${v.sound_p2p ?? 0} p2p`;
+    !Number.isFinite(v.dist_cm)
+      ? "Ultrasonic data unavailable"
+      : v.dist_cm >= 5 && v.dist_cm < PRESENCE_CM
+      ? `Ultrasonic presence detected (< ${PRESENCE_CM} cm)`
+      : `No ultrasonic presence detected (< ${PRESENCE_CM} cm threshold)`;
+  $("t").textContent = Number.isFinite(v.room_t) ? `${Math.round(v.room_t)} °C` : "– °C";
+  $("rh").textContent = Number.isFinite(v.room_rh) ? `${Math.round(v.room_rh)} %` : "– %";
+  $("snd").textContent = Number.isFinite(v.sound_p2p) ? `${v.sound_p2p} p2p` : "– p2p";
 
   // แถบระดับเสียงและข้อความ quiet / normal / loud
-  const sndP2p = v.sound_p2p ?? 0;
-  const sndPct = Math.min(100, Math.max(0, Math.round((sndP2p / SOUND_MAX_P2P) * 100)));
+  const sndP2p = Number.isFinite(v.sound_p2p) ? v.sound_p2p : null;
+  const sndAvailable = sndP2p !== null;
+  const sndPct = sndAvailable ? Math.min(100, Math.max(0, Math.round((sndP2p / SOUND_MAX_P2P) * 100))) : 0;
   $("sndBar").style.width = `${sndPct}%`;
-  const sndLvl = soundLevel(sndP2p);
+  const sndLvl = sndAvailable ? soundLevel(sndP2p) : null;
   $("sndBar").classList.toggle("is-loud", sndLvl === "loud");
-  $("sndState").textContent =
-    sndLvl === "loud" ? "Loud sound / conversation (alerts paused)"
-    : sndLvl === "quiet" ? "Quiet room (alerts enabled)"
-    : "Normal sound (alerts enabled)";
+  $("sndState").textContent = !sndAvailable ? "Sound data unavailable"
+    : sndLvl === "loud" ? "High sound level (AI input; alerts are not paused)"
+    : sndLvl === "quiet" ? "Quiet sound level (AI input)"
+    : "Normal sound level (AI input)";
   // แถบความชื้น, RSSI และจำนวนครั้งที่ PIR ทำงาน
-  const rhPct = Math.min(100, Math.max(0, Math.round(v.room_rh ?? 0)));
+  const rhPct = Number.isFinite(v.room_rh) ? Math.min(100, Math.max(0, Math.round(v.room_rh))) : 0;
   $("rhBar").style.width = `${rhPct}%`;
-  $("rssi").textContent = `${v.rssi} dBm`;
-  $("pirCount").textContent = `${v.motion_count ?? "–"} ISR`;
+  $("rssi").textContent = Number.isFinite(v.rssi) ? `${v.rssi} dBm` : "– dBm";
+  $("pirCount").textContent = Number.isFinite(v.motion_count) ? `${v.motion_count} ISR` : "– ISR";
 
   // กราฟน้ำหนักและกราฟห้อง
   if (historyRows.length) {
@@ -907,7 +929,7 @@ function toView(latest, drinks, refills = []) {
     hourly_rate: stats.hourly_rate,
     last_sip_ts: stats.last_sip_ts,
     last_sip_ml: stats.last_sip_ml,
-    ai_risk: typeof p !== "number" ? null : p >= AI_P_UP ? "high" : p > AI_P_DOWN ? "moderate" : "normal",
+    ai_risk: !Number.isFinite(p) ? null : p >= AI_P_UP ? "high" : p > AI_P_DOWN ? "moderate" : "normal",
     alert_state: latest.estop ? "estop" : latest.line_sent ? "line_sent" : latest.sign_up ? "servo_up" : "idle",
     week_ml: drinks.length ? week : [],
     sips: stats.sips,
