@@ -136,7 +136,10 @@ def load_firebase(path, imputed_path=None, label="need60", since=None):
         src += imp
     by_min = {}
     for r in sorted((r for r in src if isinstance(r, dict) and r.get("ts") and not r.get("demo")
-                     and not r.get("sim") and r.get("node_id", 1) == 1), key=lambda r: r["ts"]):
+                     and not r.get("sim") and r.get("node_id", 1) == 1
+                     # เวลาไม่แม่น (gateway ไม่ได้ NTP แล้วรีบูต) หรือเพิ่งบูตยังไม่ได้คืนยอดดื่มจาก flash (ml_today 0)
+                     and not r.get("ts_unsync") and r.get("drink_state") != "pending"
+                     and not (r.get("gw_up_s") is not None and r["gw_up_s"] < 60)), key=lambda r: r["ts"]):
         by_min[int(r["ts"] // 60000)] = r          # แถวสุดท้ายของแต่ละนาที
     drinks = sorted((float(v["ts"]), float(v.get("ml", 0)))
                     for v in (db.get("drinks") or {}).values()

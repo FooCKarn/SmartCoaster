@@ -167,7 +167,7 @@ struct State {
   int histHead = 0, histCount = 0;
   uint32_t lastDrinkMs = 0;
   float mlToday = 0;
-  int todayYday = -1;
+  int todayYday = -1;               // -1 = ยังไม่ได้เวลา NTP → ยังไม่ได้คืนยอดดื่มจาก flash (ml_today / นาทีที่ไม่ได้ดื่ม ยังไม่จริง)
   // AI + ป้าย
   float aiX[AI_N_FEATURES] = {0};
   float aiP = NAN;
@@ -532,17 +532,21 @@ void saveDrinkStateLocked() {
   prefs.putULong64("lastDrink", (uint64_t)(epochMs() - (millis() - S.lastDrinkMs)));
 }
 
+// 7 ธ.ค.: ถ้าดื่มไปแล้วก่อนได้เวลา NTP (หลังบูต) ห้ามทับเวลาดื่มล่าสุดด้วยค่าเก่าใน flash และบวกยอดที่ดื่มไปแล้วเข้าไป
+// (เดิมทับทั้งคู่ → นาทีที่ไม่ได้ดื่มเด้งกลับเป็นค่าเก่า ป้ายอาจยกทั้งที่เพิ่งดื่ม และยอดที่ดื่มก่อน NTP หาย)
 void restoreDrinkStateLocked(const struct tm &now) {
   uint64_t last = prefs.getULong64("lastDrink", 0);
-  if (last && epochMs() > last && epochMs() - last < 7ULL * 86400000ULL) {
+  if (S.lastDrinkMs == 0 && last && epochMs() > last && epochMs() - last < 7ULL * 86400000ULL) {
     // ลบแบบ unsigned: millis() - อายุ จะวนค่า แต่ minsSince() ลบกลับได้อายุจริง
     S.lastDrinkMs = millis() - (uint32_t)(epochMs() - last);
     Serial.printf("[DRINK] คืนค่าจาก flash: ดื่มล่าสุด %.0f นาทีที่แล้ว\n", (epochMs() - last) / 60000.0);
   }
   if (prefs.getInt("yday", -1) == now.tm_yday) {
-    S.mlToday = prefs.getFloat("ml", 0);
-    Serial.printf("[DRINK] คืนค่าจาก flash: วันนี้ดื่มไป %.0f ml\n", S.mlToday);
+    float sinceBoot = S.mlToday;                   // ดื่มไปแล้วหลังบูต ก่อนได้เวลา
+    S.mlToday = min(prefs.getFloat("ml", 0) + sinceBoot, ML_TODAY_MAX);
+    Serial.printf("[DRINK] คืนค่าจาก flash: วันนี้ดื่มไป %.0f ml (หลังบูต %.0f)\n", S.mlToday, sinceBoot);
   }
+  if (S.mlToday > 0 || S.lastDrinkMs != 0) saveDrinkStateLocked();
 }
 
 void handleDrinkLocked(const NodeMsg &m, DrinkEvent ev, float amount) {
@@ -574,6 +578,7 @@ void handleDrinkLocked(const NodeMsg &m, DrinkEvent ev, float amount) {
     case EV_CUP_LIFTED:  Serial.println("[DRINK] ยกแก้วขึ้น (ยังไม่นับ รอวางกลับ)"); break;
     case EV_CUP_BACK:    Serial.printf("[DRINK] ยกแก้ววางกลับ น้ำลดไม่ถึงเกณฑ์ (%s)\n", signWasUp ? "ลดธงแล้ว" : "ธงไม่ได้ยกอยู่ ไม่ทำอะไร"); break;
     case EV_CUP_CHANGED: Serial.printf("[DRINK] เปลี่ยนแก้ว จำน้ำหนักใหม่ %.0f g\n", S.drink.refWeight()); break;
+    case EV_REFILL_UNDO: Serial.printf("[DRINK] น้ำหนักกลับเท่าก่อน 'เติมน้ำ' (-%.0f g ไม่เห็นยกแก้ว) = ของ/มือวางทับแล้วเอาออก ไม่นับดื่ม\n", amount); break;
     default: break;
   }
 }
@@ -710,6 +715,7 @@ void nodeTask(void *) {
     DrinkEvent ev;
     float amount = 0;
     float refBefore = NAN;                 // น้ำหนักนิ่งก่อนหน้า (ก่อนดื่ม/เติม) ไว้โชว์บน dashboard
+    bool drinkReady = true;
     {
       Lock l;
       S.rxCount++;
@@ -741,9 +747,12 @@ void nodeTask(void *) {
       rec["sound_p2p"] = S.soundP2P;
       rec["motion_count"] = (uint32_t)motionCount;
       rec["cup"]       = S.drink.cupPresent();
-      rec["ml_today"]  = S.mlToday;
-      rec["mins_since_drink"] = minsSinceDrinkCapped(S.lastDrinkMs);
-      if (!isnan(S.aiP)) {
+      // ยังไม่ได้คืนยอดดื่มจาก flash (เพิ่งบูต ยังไม่ได้เวลา) → ไม่ส่งยอด/นาที/AI ที่ยังไม่จริง (เดิมส่ง ml_today 0 ขึ้นไป)
+      drinkReady = S.todayYday != -1;
+      if (!drinkReady) rec["drink_state"] = "pending";
+      if (drinkReady) rec["ml_today"]  = S.mlToday;
+      if (drinkReady) rec["mins_since_drink"] = minsSinceDrinkCapped(S.lastDrinkMs);
+      if (drinkReady && !isnan(S.aiP)) {
         rec["ai_p"] = S.aiP;
         JsonArray x = rec["ai_x"].to<JsonArray>();     // feature ที่ AI ใช้ เก็บไว้เทรนใหม่ (ai/train.py)
         for (int i = 0; i < AI_N_FEATURES; i++) x.add(S.aiX[i]);
@@ -767,6 +776,8 @@ void nodeTask(void *) {
     // ทับ /latest เมื่อเป็นค่าสด: คิว node ว่าง หรือค่านี้วัดมาไม่เกิน 15 วิ
     // (เดิมเช็กแค่ queued==0 ถ้า node มีค่าค้างคิวตลอด /latest จะไม่ขยับ → dashboard ขึ้น Offline)
     up.latest = (m.queued == 0 || m.age_ms < 15000);
+    // 7 ธ.ค.: 2 นาทีแรกหลังบูตที่ยังไม่ได้เวลา ไม่ทับ /latest (dashboard จะได้ไม่โชว์ "วันนี้ 0 ml" แวบหนึ่ง)
+    if (!drinkReady && millis() < 120000) up.latest = false;
     up.node = m.node_id;
     up.rxMs  = it.sim ? 0 : (it.rxMs | 1); // T08: | 1 กันค่า 0 (0 = ไม่วัด)
     up.ageMs = m.age_ms;
