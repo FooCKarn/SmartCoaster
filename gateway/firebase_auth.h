@@ -58,9 +58,13 @@ void gwSetErr(const char *fmt, ...) {
   }
 }
 
+inline bool authQuotaMsg(const char *msg) {
+  return strstr(msg, "QUOTA_EXCEEDED") || strstr(msg, "TOO_MANY_ATTEMPTS");
+}
+
 void authFailed(int code, const char *msg) {
   fbAuth.fails++;
-  bool quota = strstr(msg, "QUOTA_EXCEEDED") || strstr(msg, "TOO_MANY_ATTEMPTS");
+  bool quota = authQuotaMsg(msg);
   uint32_t wait = fbAuth.nextWaitMs;
   if (quota && wait < AUTH_QUOTA_WAIT_MS) wait = AUTH_QUOTA_WAIT_MS;
   fbAuth.backoffMs  = wait;                                 // รอบนี้รอเท่านี้ (นับจาก lastTryMs)
@@ -70,8 +74,15 @@ void authFailed(int code, const char *msg) {
   gwSetErr("auth %d %s", code, msg);
 }
 
-// ล็อกอินสำเร็จ → รีเซ็ตเวลารอ (backoff) กลับเป็นค่าต่ำสุด
+// 7 ธ.ค. (#48 รอบ 2): ล็อกอินสำเร็จยังไม่รีเซ็ต backoff เพราะถ้า RTDB ตอบ 401 กับ token ใหม่
+// (เช่น uid ไม่ตรงกับ database.rules.json) เดิมจะล็อกอินใหม่ทุก 15 วิ ไม่มีวันจบ → QUOTA_EXCEEDED
+// รีเซ็ตตอน RTDB ตอบ 200 แทน (fbAuthCloudOk ใน cloud.h)
 void authOk() {
+  fbAuth.backoffMs = AUTH_BACKOFF_MIN_MS;   // รอบนี้สำเร็จแล้ว แต่ nextWaitMs ยังเพิ่มต่อถ้าโดน 401 อีก
+}
+
+// RTDB ตอบ 200 → token ใช้ได้จริง รีเซ็ตเวลารอ (backoff) กลับเป็นค่าต่ำสุด
+inline void fbAuthCloudOk() {
   fbAuth.backoffMs = fbAuth.nextWaitMs = AUTH_BACKOFF_MIN_MS;
 }
 
@@ -120,7 +131,8 @@ bool fbSignIn() {
   return true;
 }
 
-bool fbRefresh() {
+bool fbRefresh(bool &quota) {
+  quota = false;
   JsonDocument res;
   int code = authPost(String("https://securetoken.googleapis.com/v1/token?key=") + FB_API_KEY,
                       "application/x-www-form-urlencoded",
@@ -128,6 +140,11 @@ bool fbRefresh() {
   if (code != 200) {
     Serial.printf("[AUTH] refresh FAILED %d %s\n", code, (const char *)(res["error"]["message"] | ""));
     const char *m = res["error"]["message"] | "";
+    if (authQuotaMsg(m)) {        // #48: โดน quota ตอนต่ออายุ → ไม่ต้องลองรหัสผ่านต่อทันที รอ 10 นาที
+      quota = true;
+      authFailed(code, m);
+      return false;
+    }
     // refresh token เสีย/หมดอายุ → ทิ้งไป รอบหน้าใช้รหัสผ่าน (ตามเวลารอ backoff)
     if (strstr(m, "TOKEN_EXPIRED") || strstr(m, "INVALID_REFRESH_TOKEN") || strstr(m, "USER_")) fbAuth.refreshToken = "";
     return false;
@@ -151,15 +168,25 @@ String fbToken() {
   // #48: เพิ่งลองไป รอก่อน (backoff) ไม่งั้นยิง identitytoolkit รัวจนโดน QUOTA_EXCEEDED
   if (fbAuth.lastTryMs && millis() - fbAuth.lastTryMs < fbAuth.backoffMs) return fbAuth.idToken;
   fbAuth.lastTryMs = millis();
-  bool ok = fbAuth.refreshToken.length() ? fbRefresh() : false;
-  if (!ok) ok = fbSignIn();       // พลาดแล้ว fbSignIn เรียก authFailed() ตั้งเวลารอให้แล้ว
+  bool quota = false;
+  bool ok = fbAuth.refreshToken.length() ? fbRefresh(quota) : false;
+  if (!ok && !quota) ok = fbSignIn();   // พลาดแล้ว fbSignIn/fbRefresh เรียก authFailed() ตั้งเวลารอให้แล้ว
   if (ok) authOk();
   return ok ? fbAuth.idToken : "";
 }
 
 // RTDB ตอบ 401 → token เสีย ล้างแล้วล็อกอินใหม่รอบหน้า
 // #48: ไม่ล้าง lastTryMs แล้ว (เดิมล้าง = ล็อกอินใหม่ทันทีทุกครั้งที่โดน 401 → ยิงรัวจนโดน QUOTA_EXCEEDED)
+// 7 ธ.ค.: 401 นับเป็นการพลาดด้วย → รอบหน้ารอนานขึ้นเท่าตัว (นับจากการล็อกอินครั้งล่าสุด)
+//   token เก่าที่ใช้มานานแล้วโดน 401 → lastTryMs นานแล้ว ล็อกอินใหม่ได้ทันที
+//   token ใหม่โดน 401 ซ้ำ ๆ (rules/uid ผิด) → รอ 15 → 30 → 60 วิ … สูงสุด 10 นาที ไม่ยิงรัว
 void fbTokenRejected() {
   fbAuth.idToken = "";
   fbAuth.refreshToken = "";
+  fbAuth.fails++;
+  fbAuth.backoffMs  = fbAuth.nextWaitMs;
+  fbAuth.nextWaitMs = min(fbAuth.nextWaitMs * 2, AUTH_BACKOFF_MAX_MS);
+  Serial.printf("[AUTH] RTDB ตอบ 401 (token ถูกปฏิเสธ เช็ค uid ใน database.rules.json) → รอ %lu วิ ก่อนล็อกอินใหม่\n",
+                (unsigned long)(fbAuth.backoffMs / 1000));
+  gwSetErr("rtdb 401 token rejected");
 }

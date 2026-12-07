@@ -82,6 +82,7 @@ int fbRequest(const char *method, const String &path, const String &body) {
   } else {
     fbOk++;
     netHealthyMs = millis();
+    if (fbAuthEnabled()) fbAuthCloudOk();   // #48: token ใช้ได้จริง → รีเซ็ต backoff
 #if defined(VIDEO_MODE) && VIDEO_MODE
     Serial.printf("[CLOUD] OK %s %s -> Firebase\n", method, path.c_str());
 #endif
