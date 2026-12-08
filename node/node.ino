@@ -231,10 +231,40 @@ Preferences scalePrefs;
 const float NEG_RETARE_G = -40;
 int negCount = 0;
 
+// อ่าน HX711 ดิบ n ครั้ง แล้วเอา "ค่ากลาง" (median) ไม่ใช่ค่าเฉลี่ย
+// log 8 ธ.ค. เจอน้ำหนักกระโดดเป็นขั้นละ ~377 g (เช่น 320 → 702 → 1079 → 1832, 346 → -412)
+// 377 g × CAL_FACTOR 1113 ≈ 2^21 / 5 = บิตที่ 21 ของ "หนึ่งใน 5 ค่า" ที่ get_units(5) เอามาเฉลี่ยอ่านผิด
+// (สัญญาณ DT/SCK สะดุด สายหลวม/ไฟกระเพื่อม) ค่าเฉลี่ยเลยพังทั้งก้อน แต่ median ตัดค่าที่ผิดทิ้งได้
+bool readRawMedian(int n, long &out) {
+  long v[15];
+  if (n > 15) n = 15;
+  int got = 0;
+  for (int i = 0; i < n; i++) {
+    if (!scale.wait_ready_timeout(200)) break;
+    v[got++] = scale.read();
+  }
+  if (got < 3) return false;
+  for (int i = 1; i < got; i++) {            // insertion sort (มีไม่กี่ค่า)
+    long k = v[i]; int j = i - 1;
+    while (j >= 0 && v[j] > k) { v[j + 1] = v[j]; j--; }
+    v[j + 1] = k;
+  }
+  out = v[got / 2];
+  return true;
+}
+
+float readUnitsMedian(int n) {
+  long raw;
+  if (!readRawMedian(n, raw)) return NAN;
+  return (float)(raw - scale.get_offset()) / scale.get_scale();
+}
+
 // ตั้งศูนย์ตาชั่งใหม่ แล้วเก็บ offset ลง flash ให้ใช้ต่อหลังรีบูต
 void retare(const char *why) {
   if (!scale.wait_ready_timeout(1000)) return;
-  scale.tare(20);
+  long raw;
+  if (!readRawMedian(15, raw)) return;
+  scale.set_offset(raw);              // เดิม tare(20) ใช้ค่าเฉลี่ย ถ้ามีค่าอ่านเพี้ยนติดมา จุดศูนย์จะเพี้ยนตาม
   scalePrefs.putLong("offset", scale.get_offset());
   negCount = 0;
   Serial.printf("[SCALE] tare ใหม่ (%s) offset=%ld บันทึกแล้ว\n", why, (long)scale.get_offset());
@@ -242,10 +272,10 @@ void retare(const char *why) {
 
 float readWeight() {
   if (!scale.wait_ready_timeout(500)) return NAN;  // HX711 ไม่ตอบ ส่ง NaN แทนการค้าง
-  float w = scale.get_units(5);
+  float w = readUnitsMedian(7);
   if (!isfinite(w) || w > 5000 || w < -5000) return NAN;   // ค่าหลุดโลก (สายหลวม/HX711 อ่านผิด) ไม่ส่ง
   if (w < NEG_RETARE_G) {
-    if (++negCount >= 3) { retare("ค่าติดลบ แท่นว่างอยู่"); w = scale.get_units(5); }
+    if (++negCount >= 3) { retare("ค่าติดลบ แท่นว่างอยู่"); w = readUnitsMedian(7); }
   } else {
     negCount = 0;
   }
