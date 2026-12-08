@@ -236,6 +236,10 @@ void setSignLocked(bool up, const char *why) {
 }
 
 #if SERVO_MODE == 2
+// Serial v/V: หมุนเซอร์โวตรง ๆ 1 วิ (ไม่ผ่านสถานะป้าย) ไว้เช็กว่าพัลส์ถึงเซอร์โวไหม
+volatile int8_t servoRaw = 0;   // 1 = ทิศยก, -1 = ทิศลด
+uint32_t servoDuty(uint32_t us) { return us * 65535UL / 20000UL; }
+
 // ตอนเปิดเครื่องถือว่าป้ายลงอยู่ ถ้าไม่ใช่ ให้หมุนป้ายลงด้วยมือก่อนเปิด
 void servoTask(void *) {
   int target = SIGN_DOWN_DEG;
@@ -254,10 +258,23 @@ void servoTask(void *) {
       continue;
     }
     if (stopped) stopped = false;
+    if (!moving && servoRaw) {
+      int dir = servoRaw > 0 ? SERVO_UP_DIR : -SERVO_UP_DIR;
+      uint32_t us = SERVO_STOP_US + dir * SERVO_SPEED_US;
+      bool ok = ledcWrite(SERVO_PIN, servoDuty(us));
+      Serial.printf("[SERVO] ทดสอบตรง: %s us=%lu duty=%lu ledcWrite=%s หมุน 1 วิ\n", servoRaw > 0 ? "ทิศยก" : "ทิศลด",
+                    (unsigned long)us, (unsigned long)servoDuty(us), ok ? "OK" : "FAIL");
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      ledcWrite(SERVO_PIN, 0);
+      servoRaw = 0;
+      Serial.println("[SERVO] ทดสอบตรง: หยุดแล้ว");
+    }
     if (!moving && target != current) {
       int dir = (target == SIGN_UP_DEG) ? SERVO_UP_DIR : -SERVO_UP_DIR;
       uint32_t us = SERVO_STOP_US + dir * SERVO_SPEED_US;
-      ledcWrite(SERVO_PIN, us * 65535UL / 20000UL);
+      bool ok = ledcWrite(SERVO_PIN, servoDuty(us));
+      Serial.printf("[SERVO] เริ่มหมุน%s us=%lu นาน %lu ms ledcWrite=%s\n", target == SIGN_UP_DEG ? "ยก" : "ลด",
+                    (unsigned long)us, (unsigned long)(target == SIGN_UP_DEG ? SERVO_UP_MS : SERVO_DOWN_MS), ok ? "OK" : "FAIL");
       movingTo = target;
       moveStartMs = millis();
       moving = true;
@@ -266,6 +283,7 @@ void servoTask(void *) {
       ledcWrite(SERVO_PIN, 0);
       current = movingTo;
       moving = false;
+      Serial.println("[SERVO] หยุดหมุน (ตัดพัลส์)");
     }
   }
 }
@@ -1401,6 +1419,10 @@ void handleSerialCommands() {
     else if (c == 'w') { runAIOnce(false); Lock l; printExplainLocked(); }
     else if (c == 'u') { Lock l; setSignLocked(true, "สั่งจาก Serial"); }
     else if (c == 'n') { Lock l; setSignLocked(false, "สั่งจาก Serial"); }
+#if SERVO_MODE == 2
+    else if (c == 'v') { servoRaw = 1; }    // หมุนตรง ๆ ทิศยก 1 วิ (ไม่เปลี่ยนสถานะป้าย)
+    else if (c == 'V') { servoRaw = -1; }   // หมุนตรง ๆ ทิศลด 1 วิ
+#endif
     else if (c == 'c') {
       estop = false;
       int deg; { Lock l; deg = S.signUp ? SIGN_UP_DEG : SIGN_DOWN_DEG; }
@@ -1426,7 +1448,9 @@ void setup() {
   pinMode(STOP_BTN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIR_PIN), onMotion, RISING);
   attachInterrupt(digitalPinToInterrupt(STOP_BTN), onStop, FALLING);
-  ledcAttach(SERVO_PIN, 50, 16);
+  bool servoOk = ledcAttach(SERVO_PIN, 50, 16);
+  Serial.printf("[SERVO] ledcAttach GPIO%d 50Hz -> %s  (SERVO_MODE=%d speed=%d up=%lums down=%lums)\n", SERVO_PIN,
+                servoOk ? "OK" : "FAIL", SERVO_MODE, SERVO_SPEED_US, (unsigned long)SERVO_UP_MS, (unsigned long)SERVO_DOWN_MS);
   dht.begin();
   prefs.begin("coaster", false);
   gwBootNonce = (uint16_t)(esp_random() ^ micros());
@@ -1478,7 +1502,7 @@ void setup() {
   enableLoopWDT();             // 5 ธ.ค.: loop() (ตัวเฝ้า netTask) ค้างเกิน 5 วิ → watchdog รีเซ็ต
   Serial.printf("Gateway ready  (AI model: %s, VIDEO_MODE=%d)\n", AI_TRAINED_ON, VIDEO_MODE);
   if (VIDEO_MODE) Serial.println("!!! VIDEO_MODE=1 เกณฑ์เวลาสั้นมาก (ไม่ดื่ม 1 นาทีก็ยกธง) ใช้อัดคลิปเท่านั้น อัดเสร็จตั้งเป็น 0 แล้วอัปโหลดใหม่ !!!");
-  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ+latency  u/n=ยก/ลดป้าย  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3  o=สถานะ OTA  P<ip>:<port>=ทดสอบบอร์ดต่อเข้าคอม");
+  Serial.println("Serial: a=ดูค่า AI  w=AI อธิบายว่าทำไมยก/ไม่ยก  s=สถานะ+latency  u/n=ยก/ลดป้าย  v/V=หมุนเซอร์โวตรง 1 วิ  c=ปลด e-stop  m=ส่ง LINE ทดสอบ  l=สถานะ LINE  q=โควตา LINE  f=เปิด/ปิด node จำลอง 2,3  o=สถานะ OTA  P<ip>:<port>=ทดสอบบอร์ดต่อเข้าคอม");
   if (SIM_NODES) Serial.printf("[SIM] เปิด node จำลอง %d ตัว (id 2..%d) ข้อมูลติด sim:true\n", SIM_NODES, 1 + SIM_NODES);
 }
 
