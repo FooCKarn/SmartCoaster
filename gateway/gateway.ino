@@ -58,10 +58,10 @@ const float    AI_P_UP        = 0.70f;  // ความเสี่ยง ≥ �
 const float    AI_P_DOWN      = 0.62f;  // ความเสี่ยง ≤ นี้ → ลดป้าย (ห่างกันไว้กันป้ายกระพือ)
 const float    HOLD_DOWN_MIN  = VIDEO_MODE ? 0.25f : 15;     // ดื่มแล้ว ป้ายลงค้างอย่างน้อยกี่นาที (นาทีจริง)
 // LINE: ปรับละเอียดได้ใน LineNotifyConfig (line_notify.h) ค่าด้านล่างถูกนำไปใส่ใน setup()
-const float    LINE_AFTER_MIN   = VIDEO_MODE ? 10.0f / 60 : 10;   // ป้ายยกค้างกี่นาทีแล้วยังไม่ดื่ม → ส่ง LINE ครั้งแรก (นาทีจริง)
+const float    LINE_AFTER_MIN   = 0;    // 0 = ส่ง LINE พร้อมยกธง (ทั้งสองโหมด) ถ้าข้อความยกธงถูกข้าม/ส่งพลาด จะส่งแทนในรอบถัดไป
 const float    LINE_REPEAT_MIN  = VIDEO_MODE ? 30.0f / 60 : 30;   // ยังไม่ดื่ม → เตือนซ้ำห่างกันกี่นาที
-const float    LINE_MIN_GAP_MIN = VIDEO_MODE ? 20.0f / 60 : 20;   // ทุกข้อความห่างกันอย่างน้อย (กันโควตาหมด)
-const int      LINE_MAX_PER_DAY = VIDEO_MODE ? 50 : 6;    // เพดานข้อความอัตโนมัติต่อวัน
+const float    LINE_MIN_GAP_MIN = VIDEO_MODE ? 20.0f / 60 : 5;    // ทุกข้อความห่างกันอย่างน้อย (กันโควตาหมด)
+const int      LINE_MAX_PER_DAY = VIDEO_MODE ? 50 : 12;   // เพดานข้อความอัตโนมัติต่อวัน
 // ส่งหาใคร: ตั้ง LINE_USER_ID ใน secrets.h (LINE Developers → Messaging API → "Your user ID") = ส่งเฉพาะเจ้าของ (push)
 // ถ้าไม่ตั้ง จะ broadcast หาเพื่อนทุกคนของ Official Account เหมือนเดิม
 #ifndef LINE_USER_ID

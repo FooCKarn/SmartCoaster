@@ -5,14 +5,15 @@
 //
 // กติกา
 //   - ป้ายต้องยกอยู่ (AI/กฎตายตัวสั่งยก) และไม่ใช่ช่วงเวลาเงียบ
-//   - ครั้งแรก: ป้ายยกค้าง >= firstAfterMin นาที  ·  ครั้งต่อไป: ห่างจากครั้งก่อน >= repeatAfterMin
+//   - ครั้งแรก: ป้ายยกค้าง >= firstAfterMin นาที (gateway ตั้ง 0 = พร้อมธง)  ·  ครั้งต่อไป: ห่างจากครั้งก่อน >= repeatAfterMin
 //   - ทุกข้อความห่างกันอย่างน้อย minGapMin และไม่เกิน maxPerDay ข้อความ/วัน (กันโควตา LINE หมด)
 //   - ระดับ URGENT เมื่อไม่ได้ดื่มนานมาก หรือ AI ประเมินความเสี่ยงสูงมาก  ไม่งั้น GENTLE
 //   - นับโควตา/คูลดาวน์เฉพาะข้อความที่ "ส่งสำเร็จ"  ส่งพลาด → ลองใหม่ได้ แต่ไม่เกิน maxRetry ครั้ง
 //   - ระหว่างรอส่ง (pending) ไม่สร้างข้อความซ้ำ
 //   - แจ้งทันทีตอนยกธง (decideRaise): ข้อความสั้น 1-2 บรรทัดบอกเหตุผลของ AI ส่งครั้งเดียวต่อการยก 1 ครั้ง
-//     นับรวมในเพดานต่อวัน แต่ไม่กระทบจังหวะ "เตือนหลังยกค้าง firstAfterMin" ด้านบน
-//     ห่างจากข้อความแจ้งทันทีครั้งก่อนอย่างน้อย minGapMin (กันป้ายยกลงสลับแล้วข้อความรัว)
+//     ส่งสำเร็จ = นับเป็นข้อความแรกของรอบเตือนนี้ (เตือนซ้ำครั้งต่อไปหลัง repeatAfterMin)
+//     ใช้ minGapMin ร่วมกับข้อความเตือนปกติ (กันป้ายยกลงสลับแล้วข้อความรัว)
+//     ส่งพลาด / ถูกข้าม → decide() ส่งข้อความเตือนปกติแทนในรอบถัดไป (ถ้า firstAfterMin = 0)
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
@@ -71,7 +72,7 @@ class LineNotifier {
     if (!in.signUp || in.quiet) return false;
     if (pending_) return false;
     if (sentToday_ >= cfg.maxPerDay) return false;
-    if (hasRaised_ && nowMin - lastRaiseMin_ < cfg.minGapMin) return false;
+    if (hasSent_ && nowMin - lastSentMin_ < cfg.minGapMin) return false;
     return true;
   }
   void markRaiseQueued(float nowMin) { pending_ = true; pendingRaise_ = true; lastTryMin_ = nowMin; }
@@ -104,11 +105,10 @@ class LineNotifier {
   // netTask รายงานผลหลังส่ง
   void onResult(bool ok, float nowMin) {
     pending_ = false;
-    if (pendingRaise_) {                               // ข้อความแจ้งทันทีตอนยกธง: ไม่ลองใหม่ (ไม่กระทบรอบเตือนปกติ)
+    if (pendingRaise_) {                               // ข้อความแจ้งทันทีตอนยกธง
       pendingRaise_ = false;
-      hasRaised_ = true; lastRaiseMin_ = nowMin;
-      if (ok) sentToday_++;
-      return;
+      if (ok) { sentInEpisode_++; sentToday_++; hasSent_ = true; lastSentMin_ = nowMin; failCount_ = 0; }
+      return;                                          // พลาด → decide() ส่งข้อความเตือนปกติแทน
     }
     if (ok) {
       sentInEpisode_++; sentToday_++; hasSent_ = true; lastSentMin_ = nowMin; failCount_ = 0;
@@ -133,9 +133,9 @@ class LineNotifier {
       day_ = in.dayId; sentToday_ = 0;
     }
   }
-  bool  pending_ = false, hasSent_ = false, pendingRaise_ = false, hasRaised_ = false;
+  bool  pending_ = false, hasSent_ = false, pendingRaise_ = false;
   int   sentInEpisode_ = 0, sentToday_ = 0, failCount_ = 0, day_ = -1;
-  float lastSentMin_ = 0, lastTryMin_ = 0, lastRaiseMin_ = 0;
+  float lastSentMin_ = 0, lastTryMin_ = 0;
 };
 
 // ปริมาณที่แนะนำให้ดื่มตอนนี้ (ml ปัดเป็นสิบ) = ที่ควรดื่มต่อชม. − ที่ดื่มไปแล้วใน 1 ชม. จำกัด 80–250
