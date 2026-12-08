@@ -84,7 +84,7 @@ dashboard/
 | :--- | :--- | :--- | :--- |
 | **1. AI Hydration Risk** | `ai_p` ≤ 0.62 (`normal`) | `ai_p` มากกว่า 0.62 แต่น้อยกว่า 0.70 (`moderate`) | `ai_p` ≥ 0.70 (`high`) gateway ยกป้าย |
 | **2. Desk Presence** | อยู่ที่โต๊ะ (`0 < dist_cm < 100`) และเสียงปกติ | อยู่ที่โต๊ะ แต่เสียงดัง/กำลังคุย (`sound_p2p > 300`) เลื่อนการเตือนชั่วคราว | ไม่อยู่ที่โต๊ะ (`dist_cm <= 0` หรือ $\ge 100$) งดแจ้งเตือน |
-| **3. Actuator & LINE** | ป้าย SG90 พับเก็บ (`sign_up` = false) | ยกป้ายเตือนอยู่ (`sign_up` = true) ถ้าไม่ดื่มภายใน 10 นาที gateway ส่ง LINE | กดปุ่มหยุดฉุกเฉิน (`estop` = true) |
+| **3. Actuator & LINE** | ป้าย SG90 พับเก็บ (`sign_up` = false) | ยกป้ายเตือนอยู่ (`sign_up` = true) gateway ส่ง LINE พร้อมยกป้าย | กดปุ่มหยุดฉุกเฉิน (`estop` = true) |
 
 ก่อนข้อมูลจาก `/latest` มาถึง ทั้ง 3 หัวข้อยังไม่มีสี และขึ้นข้อความ `Waiting for data`
 

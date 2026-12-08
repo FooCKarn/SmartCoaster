@@ -89,7 +89,7 @@ sequenceDiagram
     else p ≤ 0.62 (และค้าง ≥ 1 นาที) หรือดื่มแล้ว
       A->>S: servoQueue ← SIGN_DOWN (ลดธง)
     end
-    Note over A,Net: ธงยกค้าง ≥ 10 นาทียังไม่ดื่ม → LINE เตือน GENTLE/URGENT<br/>ซ้ำทุก 30 นาที, ห่างกัน ≥ 20 นาที, ≤ 6 ข้อความ/วัน
+    Note over A,Net: ยกธง → LINE ทันที, ยังไม่ดื่ม → GENTLE/URGENT<br/>ซ้ำทุก 30 นาที, ห่างกัน ≥ 5 นาที, ≤ 12 ข้อความ/วัน
   end
 
   Note over N,G: เมื่อดื่ม: nodeTask เจอ EV_DRINK → ลดธงทันที (setSignLocked(false)) ไม่ต้องรอรอบ AI
@@ -221,7 +221,7 @@ Authorization: Bearer <LINE_TOKEN>
 | กฎตายตัว | ไม่ดื่ม ≥ 90 นาที → ยกธงเลย | `MAX_NO_DRINK_MIN` |
 | พักธงหลังดื่ม | 15 นาที | `HOLD_DOWN_MIN` |
 | node ถือว่าเงียบ | ไม่มีข้อมูลสด 60 s → ห้ามยกธงใหม่ | `NODE_STALE_MS` |
-| LINE | ครั้งแรกหลังธงยกค้าง 10 นาที, ซ้ำทุก 30, ห่าง ≥ 20, ≤ 6/วัน, ลองใหม่ 1 นาที ≤ 3 ครั้ง | `line_notify.h` |
+| LINE | ครั้งแรกพร้อมยกธง, ซ้ำทุก 30, ห่าง ≥ 5, ≤ 12/วัน, ลองใหม่ 1 นาที ≤ 3 ครั้ง | `line_notify.h` |
 | ช่วงเงียบ | 22:00–07:00 ไม่ยกธง ไม่ส่ง LINE | `QUIET_START_H/END_H` |
 | HTTPS timeout | connect 8 s / read 8 s, keep-alive | `cloud.h` |
 | Firebase idToken | อายุ 1 ชม., refresh ก่อนหมด 5 นาที, พลาดแล้วรอ 15 s → 30 → 60 … ≤ 10 นาที (QUOTA_EXCEEDED รอ ≥ 10 นาที) | `firebase_auth.h` |
